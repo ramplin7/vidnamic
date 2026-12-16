@@ -76,8 +76,15 @@ struct Overlay {
     alpha: f32,
     anim_from: f32,
     anim_start: Option<Instant>,
-    last_activity: Instant,
+    /// Último movimiento del ratón dentro del vídeo.
+    last_mouse: Instant,
+    /// Última vez que se pidió enseñar la barra sin ratón (teclado, pausa…).
+    last_poke: Option<Instant>,
+    /// Desde cuándo ya no hace falta la barra (para un pequeño margen).
+    unwanted_since: Option<Instant>,
     last_cursor: POINT,
+    /// Cursor oculto en este punto (vuelve en cuanto se mueve).
+    cursor_hidden_at: Option<POINT>,
     // Vista previa.
     thumb: Option<Thumb>,
     thumb_generation: u64,
@@ -163,8 +170,11 @@ pub fn create(owner: HWND, theme: Theme) {
                 alpha: 0.0,
                 anim_from: 0.0,
                 anim_start: None,
-                last_activity: Instant::now(),
+                last_mouse: Instant::now(),
+                last_poke: None,
+                unwanted_since: None,
                 last_cursor: POINT { x: 0, y: 0 },
+                cursor_hidden_at: None,
                 thumb: None,
                 thumb_generation: 0,
                 thumb_requested: -1.0,
@@ -236,9 +246,25 @@ pub fn reset_preview() {
 /// Enseña la barra un momento (por ejemplo, al pausar o saltar con el teclado).
 pub fn poke() {
     with(|o| {
-        o.last_activity = Instant::now();
+        o.last_poke = Some(Instant::now());
+        o.unwanted_since = None;
         o.set_shown(true);
     });
+}
+
+/// El ratón se ha movido sobre el vídeo: responder ya, sin esperar al sondeo.
+pub fn mouse_activity() {
+    with(|o| o.poll());
+}
+
+/// ¿Hay que ocultar el cursor? (el ratón lleva quieto un rato sobre el vídeo).
+pub fn cursor_hidden() -> bool {
+    with(|o| {
+        let mut pt = POINT { x: 0, y: 0 };
+        unsafe { GetCursorPos(&mut pt) };
+        o.cursor_hidden_at.is_some_and(|h| h.x == pt.x && h.y == pt.y)
+    })
+    .unwrap_or(false)
 }
 
 pub fn set_idle(idle: bool) {
@@ -441,42 +467,71 @@ impl Overlay {
         }
     }
 
-    /// Cada 50 ms: ¿se ha movido el ratón sobre el vídeo? ¿toca ocultar?
+    /// Cada 50 ms (y en cada movimiento del ratón): decide si la barra y el
+    /// cursor se ven, como en los reproductores de escritorio habituales:
+    ///
+    /// - Normal: mover el ratón la enseña; se oculta tras `hide_after_ms` sin
+    ///   moverlo o al salir de la ventana.
+    /// - "Al bajar el ratón": solo la franja de la barra la enseña, y se
+    ///   queda mientras el ratón esté ahí (aunque esté quieto).
+    /// - Nunca se oculta con el ratón encima ni mientras arrastras, ni en
+    ///   pausa si así está configurado.
     fn poll(&mut self) {
+        let now = Instant::now();
         let mut pt = POINT { x: 0, y: 0 };
         unsafe { GetCursorPos(&mut pt) };
         let rc = self.owner_client_screen();
         let inside = pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom;
         let moved = pt.x != self.last_cursor.x || pt.y != self.last_cursor.y;
         self.last_cursor = pt;
+        if moved {
+            self.cursor_hidden_at = None;
+            if inside {
+                self.last_mouse = now;
+            }
+        }
         let minimized = unsafe { IsIconic(self.owner) } != 0;
-        // "Mostrar al bajar el ratón": solo cuenta la franja inferior.
-        let zone = if self.theme.reveal_bottom {
-            let h = self.layout.as_ref().map(|l| l.height as i32).unwrap_or(200);
-            pt.y >= rc.bottom - h.max((rc.bottom - rc.top) / 4)
-        } else {
-            true
-        };
-        if inside && moved && zone && !minimized {
-            self.last_activity = Instant::now();
-            self.set_shown(true);
-        }
-        let over_bar = self.pointer.hover.is_some() || self.pointer.dragging.is_some();
+        let hide_after = Duration::from_millis(self.theme.hide_after_ms.max(300) as u64);
+        let dragging = self.pointer.dragging.is_some();
+        let over_bar = self.pointer.hover.is_some() || dragging;
         let paused_keep = self.state.paused && self.theme.keep_visible_paused;
-        // Fuera de la franja inferior se oculta enseguida.
-        if self.theme.reveal_bottom && inside && moved && !zone && !over_bar && !paused_keep && self.shown {
-            self.set_shown(false);
-            return;
+        let poked = self.last_poke.is_some_and(|t| t.elapsed() < hide_after);
+        let mouse = if self.theme.reveal_bottom {
+            let s = scale_of(self.owner);
+            let reach = self.layout.as_ref().map(|l| l.panel_reach()).unwrap_or(110.0 * s);
+            inside && pt.y as f32 >= rc.bottom as f32 - reach - 24.0 * s
+        } else {
+            inside && self.last_mouse.elapsed() < hide_after
+        };
+        let want = !minimized && (dragging || over_bar || paused_keep || poked || mouse);
+        if want {
+            self.unwanted_since = None;
+            self.set_shown(true);
+        } else if self.shown {
+            // Al salir de la franja, un margen corto para que no parpadee al rozar el borde.
+            let grace = if self.theme.reveal_bottom && inside { 350 } else { 0 };
+            let since = *self.unwanted_since.get_or_insert(now);
+            if since.elapsed() >= Duration::from_millis(grace) {
+                self.set_shown(false);
+            }
         }
-        let timeout = self.last_activity.elapsed() > Duration::from_millis(self.theme.hide_after_ms as u64);
-        if self.shown && !over_bar && !paused_keep && (timeout || (!inside && moved)) {
-            self.set_shown(false);
+        // Cursor: se oculta con el ratón quieto sobre el vídeo en reproducción.
+        let hide_cursor = inside
+            && !self.idle
+            && !self.state.paused
+            && !over_bar
+            && !minimized
+            && self.last_mouse.elapsed() >= hide_after
+            && unsafe { GetAncestor(WindowFromPoint(pt), GA_ROOT) } == self.owner;
+        if hide_cursor && self.cursor_hidden_at.is_none() {
+            self.cursor_hidden_at = Some(pt);
+            unsafe { SetCursor(std::ptr::null_mut()) };
         }
     }
 
     fn mouse_move(&mut self, x: f32, y: f32) {
         let Some(l) = self.layout.as_ref() else { return };
-        self.last_activity = Instant::now();
+        self.last_mouse = Instant::now();
         let hover = ui::hit_test(l, x, y);
         self.pointer.hover = hover;
         self.pointer.x = Some(x);

@@ -1,8 +1,10 @@
 //! Ventana Win32 mínima que aloja a libmpv.
 //!
 //! No hay framework de UI: una ventana nativa negra que aparece al instante,
-//! y libmpv pinta el vídeo dentro con D3D11. Los controles en pantalla (OSC)
-//! y los atajos de teclado son los de mpv.
+//! y libmpv pinta el vídeo dentro con D3D11. La barra de controles
+//! (overlay.rs), el ratón y los atajos de teclado (keys.rs) los gestiona
+//! Vidnamic: la ventana de mpv está deshabilitada en modo incrustado, así que
+//! toda la entrada llega a esta ventana.
 
 use std::cell::RefCell;
 use std::ffi::{c_void, OsStr, OsString};
@@ -16,10 +18,10 @@ use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{CreateMutexW, OpenProcess, WaitForSingleObject};
 use windows_sys::Win32::UI::HiDpi::*;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use crate::keys::{self, Action};
 use crate::mpv::{self, Event, Mpv};
 use crate::overlay::{self, WM_OVERLAY_ACTION};
 use crate::theme::{Color, Theme};
@@ -41,6 +43,10 @@ const UPDATE_RECHECK_MS: u32 = 4 * 60 * 60 * 1000;
 const WM_UPDATE_NONE: u32 = WM_APP + 4;
 /// Retraso antes de consultar GitHub, para no competir con el primer fotograma.
 const UPDATE_CHECK_DELAY_MS: u64 = 3000;
+/// Carácter de Intro en WM_SYSCHAR (Alt+Intro).
+const VK_RETURN_CHAR: usize = 0x0D;
+/// wparam: cuántos formatos abre ya Vidnamic tras intentar ponerse predeterminado.
+const WM_DEFAULTS_DONE: u32 = WM_APP + 5;
 const COPYDATA_OPEN: usize = 0x5644_4E01; // "VDN" + 1
 
 struct State {
@@ -64,6 +70,13 @@ thread_local! {
     static IDLE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     /// Versión que ofrece el aviso de actualización.
     static PENDING_UPDATE: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Tecla -> acción (se rehace al cambiar los atajos en Ajustes).
+    static KEYMAP: RefCell<std::collections::BTreeMap<String, Action>> = const { RefCell::new(std::collections::BTreeMap::new()) };
+    static VOLUME: std::cell::Cell<f64> = const { std::cell::Cell::new(100.0) };
+    static PAUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static EOF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FULLSCREEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub(crate) fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
@@ -126,6 +139,7 @@ pub fn run() {
 
     // La ventana ya es visible: a partir de aquí todo lo lento ocurre en los hilos de mpv.
     let theme = load_config();
+    KEYMAP.with(|k| *k.borrow_mut() = keys::keymap(&theme.shortcuts));
     crate::menu::enable_dark_menus();
     overlay::create(hwnd, theme.clone());
     unsafe { SetTimer(hwnd, TIMER_CONFIG, 1000, None) };
@@ -192,7 +206,7 @@ fn create_window() -> Option<HWND> {
         let class = wide(CLASS_NAME);
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: CS_HREDRAW | CS_VREDRAW,
+            style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
             lpfnWndProc: Some(wndproc),
             cbClsExtra: 0,
             cbWndExtra: 0,
@@ -254,14 +268,15 @@ fn init_mpv(hwnd: HWND, theme: &Theme) -> Result<Mpv, String> {
         mpv.set_option(k, v)?;
     }
 
-    // Interfaz: la barra de controles la dibuja Vidnamic (overlay.rs); de mpv
-    // solo usamos los mensajes en pantalla y los atajos de teclado.
+    // Interfaz: la barra de controles la dibuja Vidnamic (overlay.rs) y el
+    // teclado y el ratón los gestiona esta ventana; de mpv solo usamos los
+    // mensajes en pantalla.
     mpv.set_option("osc", "no")?;
     mpv.set_option("osd-bar", "no")?;
     mpv.set_option("osd-font", "Segoe UI")?;
     mpv.set_option("osd-font-size", "30")?;
-    mpv.set_option("input-default-bindings", "yes")?;
-    mpv.set_option("input-vo-keyboard", "yes")?;
+    mpv.set_option("input-default-bindings", "no")?;
+    mpv.set_option("input-vo-keyboard", "no")?;
     mpv.set_option("cursor-autohide", "1000")?;
 
     // Comportamiento de reproductor de escritorio.
@@ -302,12 +317,11 @@ fn init_mpv(hwnd: HWND, theme: &Theme) -> Result<Mpv, String> {
     mpv.observe("mute", mpv::FORMAT_FLAG);
     mpv.observe("sid", mpv::FORMAT_STRING);
     mpv.observe("path", mpv::FORMAT_STRING);
-    for (key, cmd) in KEYBINDINGS {
+    mpv.observe("eof-reached", mpv::FORMAT_FLAG);
+    // Por si alguna versión de mpv deja su ventana habilitada y se queda con
+    // el ratón: mismas acciones que en `wndproc`.
+    for (key, cmd) in MOUSE_FALLBACK {
         mpv.command(&["keybind", key, cmd]);
-    }
-    // 0…9: ir al 0 %…90 % del vídeo.
-    for n in 0..10 {
-        mpv.command(&["keybind", &n.to_string(), &format!("seek {} absolute-percent+exact", n * 10)]);
     }
     mpv.set_wakeup_callback(on_mpv_wakeup, hwnd);
     Ok(mpv)
@@ -363,11 +377,14 @@ fn handle_mpv_events(hwnd: HWND) {
                 show_idle_hint(idle);
                 overlay::set_idle(idle);
             }
+            Event::PropertyFlag(name, eof) if name == "eof-reached" => EOF.with(|e| e.set(eof)),
             Event::PropertyFlag(name, paused) if name == "pause" => {
+                PAUSED.with(|p| p.set(paused));
                 overlay::update_state(|s| s.paused = paused);
                 overlay::poke();
             }
             Event::PropertyFlag(name, muted) if name == "mute" => {
+                MUTED.with(|x| x.set(muted));
                 overlay::update_state(|s| s.muted = muted);
             }
             Event::PropertyString(name, value) if name == "sid" => {
@@ -387,6 +404,7 @@ fn handle_mpv_events(hwnd: HWND) {
                     "duration" => overlay::update_state(|s| s.duration = v),
                     "demuxer-cache-time" => overlay::update_state(|s| s.buffered = v),
                     "volume" => {
+                        VOLUME.with(|x| x.set(v));
                         overlay::update_state(|s| s.volume = v);
                     }
                     "speed" => SPEED.with(|s| s.set(if v > 0.0 { v } else { 1.0 })),
@@ -402,11 +420,11 @@ fn handle_mpv_events(hwnd: HWND) {
                 Some("vidnamic-open") => open_dialog(hwnd),
                 Some("vidnamic-menu") => show_menu(hwnd),
                 Some("vidnamic-settings") => open_settings(hwnd),
-                Some("vidnamic-click") => {
-                    if IDLE.with(|i| i.get()) {
-                        open_dialog(hwnd);
-                    } else {
-                        with_mpv(|m| m.command(&["cycle", "pause"]));
+                Some("vidnamic-click") => video_click(hwnd),
+                Some("vidnamic-dblclick") => video_double_click(),
+                Some("vidnamic-volume") => {
+                    if let Some(step) = args.get(1).and_then(|v| v.parse().ok()) {
+                        change_volume(step);
                     }
                 }
                 _ => {}
@@ -419,6 +437,7 @@ fn handle_mpv_events(hwnd: HWND) {
 /// Pantalla completa sin bordes, gestionada por nosotros porque mpv no puede
 /// cambiar el tamaño de una ventana que no es suya.
 fn set_fullscreen(hwnd: HWND, on: bool) {
+    FULLSCREEN.with(|f| f.set(on));
     let mut placement: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
     let already = STATE.with(|s| {
         let mut s = s.borrow_mut();
@@ -502,6 +521,7 @@ fn apply_theme(theme: Theme, save: bool) {
         CONFIG_MTIME.with(|c| c.set(config_mtime()));
     }
     PRECISE_SEEK.with(|p| p.set(theme.precise_seek));
+    KEYMAP.with(|k| *k.borrow_mut() = keys::keymap(&theme.shortcuts));
     with_mpv(|m| {
         for (k, v) in smoothness_options(&theme) {
             m.set_property(k, v);
@@ -518,9 +538,33 @@ fn open_settings(hwnd: HWND) {
     }
 }
 
-/// Windows no deja que ninguna app se ponga sola como predeterminada (lo
-/// protege con un hash). Lo más directo es abrir la ficha de Vidnamic en
-/// Configuración: en Windows 11 un botón la pone para todos los formatos.
+/// Ponerse como reproductor predeterminado de todos los formatos, en un hilo
+/// aparte (son unas decenas de claves del registro).
+fn make_default(hwnd: HWND) {
+    let target = hwnd as isize;
+    std::thread::spawn(move || {
+        let n = crate::defaults::make_default();
+        unsafe { PostMessageW(target as HWND, WM_DEFAULTS_DONE, n, 0) };
+    });
+}
+
+fn defaults_done(hwnd: HWND, n: usize) {
+    let total = crate::defaults::VIDEO_EXTS.len();
+    if n >= total {
+        crate::settings::set_default_status(&format!("Listo: Vidnamic abre los {total} formatos de vídeo"));
+        osd("Vidnamic es tu reproductor predeterminado");
+    } else {
+        // Windows 11 reciente solo acepta el cambio desde Configuración:
+        // abrimos la ficha de Vidnamic, donde un botón lo hace de una vez.
+        crate::settings::set_default_status(&format!(
+            "Windows pide confirmarlo: pulsa \"Establecer como predeterminado\" en la ventana que se ha abierto ({n}/{total})"
+        ));
+        open_default_apps(hwnd);
+    }
+}
+
+/// Ficha de Vidnamic en Configuración > Aplicaciones predeterminadas: en
+/// Windows 11 el botón de arriba la pone para todos los formatos de una vez.
 fn open_default_apps(hwnd: HWND) {
     let uri = wide(format!("ms-settings:defaultapps?registeredAppUser={APP_NAME}"));
     let verb = wide("open");
@@ -533,47 +577,154 @@ fn open_config_file(hwnd: HWND) {
     unsafe { ShellExecuteW(hwnd, verb.as_ptr(), path.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
 }
 
-/// Atajos de teclado "de toda la vida" (VLC, YouTube, reproductor de
-/// Windows). La lista visible está en `settings_ui::SHORTCUTS`.
-const KEYBINDINGS: &[(&str, &str)] = &[
-    ("SPACE", "cycle pause"),
-    ("k", "cycle pause"),
-    ("LEFT", "seek -5 exact"),
-    ("RIGHT", "seek 5 exact"),
-    ("Shift+LEFT", "seek -1 exact"),
-    ("Shift+RIGHT", "seek 1 exact"),
-    ("Ctrl+LEFT", "seek -60"),
-    ("Ctrl+RIGHT", "seek 60"),
-    ("j", "seek -10"),
-    ("l", "seek 10"),
-    (",", "frame-back-step"),
-    (".", "frame-step"),
-    ("UP", "add volume 5"),
-    ("DOWN", "add volume -5"),
-    ("WHEEL_UP", "add volume 5"),
-    ("WHEEL_DOWN", "add volume -5"),
-    ("m", "cycle mute"),
-    ("f", "cycle fullscreen"),
-    ("ENTER", "cycle fullscreen"),
-    ("Alt+ENTER", "cycle fullscreen"),
-    ("F11", "cycle fullscreen"),
-    ("MBTN_LEFT_DBL", "cycle fullscreen"),
-    ("ESC", "set fullscreen no"),
-    ("HOME", "seek 0 absolute exact"),
-    ("[", "multiply speed 1/1.1"),
-    ("]", "multiply speed 1.1"),
-    ("BS", "set speed 1.0"),
-    ("c", "cycle sub"),
-    ("v", "cycle sub-visibility"),
-    ("a", "cycle audio"),
-    ("s", "screenshot"),
-    ("q", "quit"),
-    ("Ctrl+w", "quit"),
-    ("Ctrl+o", "script-message vidnamic-open"),
-    ("Ctrl+,", "script-message vidnamic-settings"),
+/// Ratón en la ventana de mpv (solo si mpv la deja habilitada).
+const MOUSE_FALLBACK: &[(&str, &str)] = &[
     ("MBTN_LEFT", "script-message vidnamic-click"),
+    ("MBTN_LEFT_DBL", "script-message vidnamic-dblclick"),
     ("MBTN_RIGHT", "script-message vidnamic-menu"),
+    ("WHEEL_UP", "script-message vidnamic-volume 5"),
+    ("WHEEL_DOWN", "script-message vidnamic-volume -5"),
 ];
+
+fn osd(text: &str) {
+    with_mpv(|m| m.command(&["show-text", text, "1200"]));
+}
+
+/// Reproducir/pausar. Al final del vídeo, "reproducir" vuelve a empezar
+/// (como YouTube o el reproductor de Windows) en vez de no hacer nada.
+fn toggle_pause() {
+    if IDLE.with(|i| i.get()) {
+        return;
+    }
+    if EOF.with(|e| e.get()) && PAUSED.with(|p| p.get()) {
+        with_mpv(|m| {
+            m.command_async(&["seek", "0", "absolute+exact"]);
+            m.set_property("pause", "no");
+        });
+    } else {
+        with_mpv(|m| m.command_async(&["cycle", "pause"]));
+    }
+}
+
+fn seek_relative(secs: f64) {
+    if IDLE.with(|i| i.get()) {
+        return;
+    }
+    with_mpv(|m| m.command_async(&["seek", &secs.to_string(), "relative+exact"]));
+    overlay::poke();
+}
+
+fn change_volume(step: f64) {
+    let v = (VOLUME.with(|x| x.get()) + step).clamp(0.0, 100.0).round();
+    VOLUME.with(|x| x.set(v));
+    with_mpv(|m| {
+        m.set_property("mute", "no");
+        m.set_property("volume", &v.to_string());
+    });
+    overlay::update_state(|s| {
+        s.volume = v;
+        s.muted = false;
+    });
+    osd(&format!("Volumen {v:.0} %"));
+}
+
+fn change_speed(factor: Option<f64>) {
+    let s = match factor {
+        Some(f) => (SPEED.with(|s| s.get()) * f).clamp(0.1, 8.0),
+        None => 1.0,
+    };
+    // Redondear a centésimas para que 1.1 * 1/1.1 vuelva a ser 1.
+    let s = (s * 100.0).round() / 100.0;
+    SPEED.with(|x| x.set(s));
+    with_mpv(|m| m.set_property("speed", &s.to_string()));
+    osd(&format!("Velocidad {s:.2}×"));
+}
+
+/// Clic en el vídeo: pausa al instante (sin esperar a ver si es doble clic).
+fn video_click(hwnd: HWND) {
+    if IDLE.with(|i| i.get()) {
+        open_dialog(hwnd);
+    } else {
+        toggle_pause();
+    }
+}
+
+/// Doble clic: deshace la pausa del primer clic y cambia a pantalla completa.
+fn video_double_click() {
+    if !IDLE.with(|i| i.get()) {
+        toggle_pause();
+        with_mpv(|m| m.command_async(&["cycle", "fullscreen"]));
+    }
+}
+
+fn run_action(hwnd: HWND, a: Action) {
+    use Action::*;
+    match a {
+        PlayPause => toggle_pause(),
+        Back5 => seek_relative(-5.0),
+        Forward5 => seek_relative(5.0),
+        Back1 => seek_relative(-1.0),
+        Forward1 => seek_relative(1.0),
+        Back10 => seek_relative(-10.0),
+        Forward10 => seek_relative(10.0),
+        Back60 => seek_relative(-60.0),
+        Forward60 => seek_relative(60.0),
+        FramePrev => with_mpv(|m| m.command_async(&["frame-back-step"])),
+        FrameNext => with_mpv(|m| m.command_async(&["frame-step"])),
+        VolumeUp => change_volume(5.0),
+        VolumeDown => change_volume(-5.0),
+        Mute => {
+            let muted = !MUTED.with(|x| x.get());
+            with_mpv(|m| m.set_property("mute", if muted { "yes" } else { "no" }));
+            osd(if muted { "Silenciado" } else { "Sonido activado" });
+        }
+        Fullscreen => with_mpv(|m| m.command_async(&["cycle", "fullscreen"])),
+        ExitFullscreen => {
+            if FULLSCREEN.with(|f| f.get()) {
+                with_mpv(|m| m.set_property("fullscreen", "no"));
+            }
+        }
+        Start => {
+            with_mpv(|m| m.command_async(&["seek", "0", "absolute+exact"]));
+            overlay::poke();
+        }
+        SpeedDown => change_speed(Some(1.0 / 1.1)),
+        SpeedUp => change_speed(Some(1.1)),
+        SpeedReset => change_speed(None),
+        NextSubtitle => with_mpv(|m| m.command_async(&["cycle", "sub"])),
+        ToggleSubtitles => with_mpv(|m| m.command_async(&["cycle", "sub-visibility"])),
+        NextAudio => with_mpv(|m| m.command_async(&["cycle", "audio"])),
+        Screenshot => with_mpv(|m| {
+            m.command_async(&["screenshot"]);
+            m.command(&["show-text", "Captura guardada en Imágenes › Vidnamic", "1500"]);
+        }),
+        Open => open_dialog(hwnd),
+        Settings => open_settings(hwnd),
+        Quit => unsafe {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        },
+    }
+}
+
+/// WM_KEYDOWN / WM_SYSKEYDOWN. Devuelve falso si la tecla no es un atajo
+/// (para que Windows haga lo suyo, como Alt+F4).
+fn handle_key(hwnd: HWND, vk: u16, repeat: bool) -> bool {
+    let Some(name) = keys::name_from_vk(vk) else { return false };
+    if let Some(a) = KEYMAP.with(|k| k.borrow().get(&name).copied()) {
+        if !repeat || keys::def(a).repeat {
+            run_action(hwnd, a);
+        }
+        return true;
+    }
+    // 0…9: ir al 0 %…90 % del vídeo.
+    if name.len() == 1 && name.as_bytes()[0].is_ascii_digit() && !IDLE.with(|i| i.get()) {
+        let pct = (name.as_bytes()[0] - b'0') as u32 * 10;
+        with_mpv(|m| m.command_async(&["seek", &pct.to_string(), "absolute-percent+exact"]));
+        overlay::poke();
+        return true;
+    }
+    false
+}
 
 /// Cada segundo: si config.ini ha cambiado en disco, recargarlo.
 fn check_config() {
@@ -663,7 +814,7 @@ fn overlay_action(hwnd: HWND, action: usize, value: isize) {
             m.set_property("mute", "no");
             m.set_property("volume", &value.to_string());
         }),
-        ACT_VOLUME_STEP => with_mpv(|m| m.command(&["add", "volume", &value.to_string()])),
+        ACT_VOLUME_STEP => change_volume(value as f64),
         ACT_TOGGLE_MUTE => with_mpv(|m| m.command(&["cycle", "mute"])),
         ACT_CYCLE_SUB => with_mpv(|m| m.command(&["cycle", "sub"])),
         ACT_FULLSCREEN => with_mpv(|m| m.command(&["cycle", "fullscreen"])),
@@ -782,15 +933,6 @@ fn relaunch(hwnd: HWND, ready: update::Ready) {
     }
 }
 
-fn focus_video(hwnd: HWND) {
-    unsafe {
-        let child = GetWindow(hwnd, GW_CHILD);
-        if !child.is_null() {
-            SetFocus(child);
-        }
-    }
-}
-
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_MPV_WAKEUP => {
@@ -829,6 +971,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             0
         }
+        WM_DEFAULTS_DONE => {
+            defaults_done(hwnd, wparam);
+            0
+        }
         WM_UPDATE_NONE => {
             let msg = format!("Tienes la última versión (v{})", update::CURRENT);
             with_mpv(|m| m.command(&["show-text", &msg, "2500"]));
@@ -844,7 +990,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             match wparam {
                 crate::settings::ACTION_CHECK_UPDATES => check_updates(hwnd, true, 0),
                 crate::settings::ACTION_OPEN_CONFIG => open_config_file(hwnd),
-                crate::settings::ACTION_MAKE_DEFAULT => open_default_apps(hwnd),
+                crate::settings::ACTION_MAKE_DEFAULT => make_default(hwnd),
                 _ => {}
             }
             0
@@ -878,9 +1024,40 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             DragFinish(hdrop);
             0
         }
-        WM_SETFOCUS | WM_ACTIVATE => {
-            focus_video(hwnd);
-            DefWindowProcW(hwnd, msg, wparam, lparam)
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let repeat = lparam & (1 << 30) != 0;
+            if handle_key(hwnd, wparam as u16, repeat) {
+                0
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        // Con Alt pulsado, que Windows no pite por la tecla.
+        WM_SYSCHAR if KEYMAP.with(|k| !k.borrow().is_empty()) && wparam == VK_RETURN_CHAR => 0,
+        WM_LBUTTONDOWN => {
+            video_click(hwnd);
+            0
+        }
+        WM_LBUTTONDBLCLK => {
+            video_double_click();
+            0
+        }
+        WM_RBUTTONUP => {
+            show_menu(hwnd);
+            0
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam >> 16) & 0xFFFF) as i16;
+            change_volume(if delta > 0 { 5.0 } else { -5.0 });
+            0
+        }
+        WM_MOUSEMOVE => {
+            overlay::mouse_activity();
+            0
+        }
+        WM_SETCURSOR if (lparam & 0xFFFF) as u32 == HTCLIENT && overlay::cursor_hidden() => {
+            SetCursor(std::ptr::null_mut());
+            1
         }
         WM_CLOSE => {
             // "quit" guarda la posición; mpv responde con SHUTDOWN y entonces cerramos.

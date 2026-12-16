@@ -4,6 +4,7 @@
 //! texto `clave = valor` que se puede editar a mano; Vidnamic lo relee solo
 //! al guardarlo. El menú del clic derecho también lo modifica.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -102,6 +103,10 @@ pub struct Theme {
     pub auto_update: bool,
     /// Recordar en qué punto se quedó cada vídeo.
     pub remember_position: bool,
+    /// Tamaño de la miniatura: 0 pequeña, 1 mediana, 2 grande.
+    pub thumb_size: u8,
+    /// Atajos cambiados por el usuario (id de acción -> teclas).
+    pub shortcuts: BTreeMap<String, Vec<String>>,
 }
 
 pub const PRESETS: &[&str] = &["vidnamic", "fluent", "minimal", "cine", "oled", "neon"];
@@ -156,6 +161,8 @@ impl Theme {
             precise_seek: true,
             auto_update: true,
             remember_position: true,
+            thumb_size: 1,
+            shortcuts: BTreeMap::new(),
         };
         match name.trim().to_lowercase().as_str() {
             "fluent" => Theme {
@@ -231,7 +238,14 @@ impl Theme {
     pub fn parse(text: &str) -> Self {
         let pairs: Vec<(String, String)> = text
             .lines()
-            .map(|l| l.split(['#', ';']).next().unwrap_or("").trim())
+            .map(|l| {
+                // En los atajos ";" y "#" pueden ser teclas: no tratarlos como comentario.
+                if l.trim_start().starts_with("atajo.") {
+                    l.trim()
+                } else {
+                    l.split(['#', ';']).next().unwrap_or("").trim()
+                }
+            })
             .filter_map(|l| {
                 let (k, v) = l.split_once('=')?;
                 Some((k.trim().to_lowercase(), v.trim().to_string()))
@@ -269,6 +283,19 @@ impl Theme {
                 "busqueda_precisa" => t.precise_seek = yes(v),
                 "actualizar_auto" => t.auto_update = yes(v),
                 "recordar_posicion" => t.remember_position = yes(v),
+                "tamano_miniatura" => {
+                    t.thumb_size = match v.to_lowercase().as_str() {
+                        "pequena" | "pequeña" => 0,
+                        "grande" => 2,
+                        _ => 1,
+                    }
+                }
+                k if k.starts_with("atajo.") => {
+                    let id = &k["atajo.".len()..];
+                    if crate::keys::DEFS.iter().any(|d| d.id == id) {
+                        t.shortcuts.insert(id.to_string(), v.split_whitespace().map(String::from).collect());
+                    }
+                }
                 _ => {}
             }
         }
@@ -282,6 +309,12 @@ impl Theme {
 
     pub fn to_ini(&self) -> String {
         let yn = |b: bool| if b { "si" } else { "no" };
+        let mut shortcuts = String::from("; atajos de teclado (teclas separadas por espacios; vacío = sin atajo)\n");
+        for d in crate::keys::DEFS {
+            if let Some(keys) = self.shortcuts.get(d.id) {
+                shortcuts.push_str(&format!("atajo.{} = {}\n", d.id, keys.join(" ")));
+            }
+        }
         format!(
             "\
 ; Configuración de Vidnamic. Guarda el archivo y los cambios se aplican al momento.
@@ -315,7 +348,9 @@ miniaturas = {}
 busqueda_precisa = {}
 actualizar_auto = {}
 recordar_posicion = {}
-",
+; tamaño de la miniatura: pequena, mediana, grande
+tamano_miniatura = {}
+{}",
             self.preset,
             self.style.name(),
             self.accent.to_hex(),
@@ -335,6 +370,8 @@ recordar_posicion = {}
             yn(self.precise_seek),
             yn(self.auto_update),
             yn(self.remember_position),
+            ["pequena", "mediana", "grande"][self.thumb_size.min(2) as usize],
+            shortcuts,
         )
     }
 
@@ -366,6 +403,9 @@ mod tests {
         let mut t = Theme::preset("cine");
         t.accent = Color::rgb(1, 2, 3);
         t.show_remaining = true;
+        t.thumb_size = 2;
+        t.shortcuts.insert("reproducir".into(), vec!["P".into(), ",".into(), ";".into()]);
+        t.shortcuts.insert("silenciar".into(), vec![]);
         assert_eq!(Theme::parse(&t.to_ini()), t);
     }
 
@@ -380,7 +420,8 @@ mod tests {
 
     #[test]
     fn valores_raros_no_rompen() {
-        let t = Theme::parse("estilo = ???\nacento = azul\nopacidad_fondo = 7\n");
+        let t = Theme::parse("estilo = ???\nacento = azul\nopacidad_fondo = 7\natajo.nada = X\n");
+        assert!(t.shortcuts.is_empty());
         assert_eq!(t.style, BarStyle::Floating);
         assert_eq!(t.background_opacity, 1.0);
     }

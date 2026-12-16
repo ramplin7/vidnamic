@@ -5,8 +5,8 @@
 //! toca al reproductor principal, así que la reproducción no se resiente.
 //!
 //! - Se arranca la primera vez que pasas el ratón por la barra, no al abrir.
-//! - Salta al fotograma clave más cercano (muy rápido) y decodifica a baja
-//!   resolución con los atajos de calidad de FFmpeg activados.
+//! - Primero enseña el fotograma clave más cercano (instantáneo) y, si el
+//!   ratón se para, lo cambia por el fotograma exacto de ese instante.
 //! - Si llegan muchas peticiones seguidas solo atiende la última.
 
 use std::cell::RefCell;
@@ -19,7 +19,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 use crate::mpv::{self, Mpv};
 
 /// Ancho de las miniaturas en píxeles reales (se escalan al pintarlas).
-const WIDTH: i32 = 320;
+const WIDTH: i32 = 384;
+/// Si en este tiempo no llega otra petición, se busca el fotograma exacto.
+const REFINE_AFTER: std::time::Duration = std::time::Duration::from_millis(60);
 
 /// Mensaje a la ventana de la barra: lparam = Box<Frame>.
 pub const WM_PREVIEW_FRAME: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 30;
@@ -94,13 +96,15 @@ fn run(rx: Receiver<Req>, target: isize) {
         ("pause", "yes"),
         ("idle", "yes"),
         ("keep-open", "always"),
-        ("hr-seek", "no"),
-        ("hwdec", "no"),
+        ("hr-seek", "yes"),
+        ("hr-seek-framedrop", "yes"),
+        // Decodificar en la GPU y copiar a memoria (rápido incluso con HEVC 4K).
+        ("hwdec", "auto-copy-safe"),
         ("cache", "no"),
         ("demuxer-readahead-secs", "0"),
-        ("vd-lavc-fast", "yes"),
-        ("vd-lavc-skiploopfilter", "all"),
-        ("vd-lavc-threads", "2"),
+        // Sin atajos que estropeen la imagen: el fotograma debe ser el real.
+        ("vd-lavc-skiploopfilter", "nonref"),
+        ("vd-lavc-threads", "4"),
         ("sws-scaler", "fast-bilinear"),
         ("osd-level", "0"),
         ("save-position-on-quit", "no"),
@@ -122,7 +126,15 @@ fn run(rx: Receiver<Req>, target: isize) {
     }
 
     let mut loaded = false;
-    while let Ok(first) = rx.recv() {
+    let mut stash: Option<Req> = None;
+    loop {
+        let first = match stash.take() {
+            Some(r) => r,
+            None => match rx.recv() {
+                Ok(r) => r,
+                Err(_) => break,
+            },
+        };
         // Quedarse con lo último: el último archivo y el último segundo pedidos.
         let mut load = None;
         let mut at = None;
@@ -140,18 +152,40 @@ fn run(rx: Receiver<Req>, target: isize) {
             loaded = wait_for(&mpv, mpv::EVENT_PLAYBACK_RESTART, 3.0);
         }
         let (Some(t), true) = (at, loaded) else { continue };
+        // 1) Fotograma clave: respuesta inmediata mientras el ratón se mueve.
         mpv.command(&["seek", &format!("{t:.3}"), "absolute+keyframes"]);
         if !wait_for(&mpv, mpv::EVENT_PLAYBACK_RESTART, 1.0) {
             continue;
         }
-        if let Some(frame) = render(&mpv, ctx) {
-            let ptr = Box::into_raw(Box::new(frame)) as LPARAM;
-            if unsafe { PostMessageW(target as HWND, WM_PREVIEW_FRAME, 0, ptr) } == 0 {
-                drop(unsafe { Box::from_raw(ptr as *mut Frame) });
+        send(target, render(&mpv, ctx));
+        let pos: f64 = mpv.get_property("time-pos").and_then(|p| p.parse().ok()).unwrap_or(-1.0);
+        if (pos - t).abs() < 0.02 {
+            continue; // ya es el fotograma exacto
+        }
+        // 2) Fotograma exacto, si no se ha pedido otro mientras tanto.
+        match rx.recv_timeout(REFINE_AFTER) {
+            Ok(next) => {
+                stash = Some(next);
+                continue;
             }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        mpv.command(&["seek", &format!("{t:.3}"), "absolute+exact"]);
+        if wait_for(&mpv, mpv::EVENT_PLAYBACK_RESTART, 2.0) {
+            send(target, render(&mpv, ctx));
         }
     }
     unsafe { mpv::mpv_render_context_free(ctx) };
+}
+
+fn send(target: isize, frame: Option<Frame>) {
+    if let Some(frame) = frame {
+        let ptr = Box::into_raw(Box::new(frame)) as LPARAM;
+        if unsafe { PostMessageW(target as HWND, WM_PREVIEW_FRAME, 0, ptr) } == 0 {
+            drop(unsafe { Box::from_raw(ptr as *mut Frame) });
+        }
+    }
 }
 
 /// Espera a un evento concreto (ignorando el resto) hasta `timeout` segundos.

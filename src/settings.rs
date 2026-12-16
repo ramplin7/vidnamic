@@ -45,6 +45,9 @@ struct Settings {
     drag: Option<HitBox>,
     hits: Vec<HitBox>,
     status: String,
+    default_status: String,
+    /// Atajo y tecla esperando una pulsación.
+    capturing: Option<(u8, usize)>,
 }
 
 thread_local! {
@@ -90,17 +93,27 @@ pub fn open(owner: HWND, theme: Theme) {
             hIconSm: std::ptr::null_mut(),
         };
         RegisterClassExW(&wc);
+        // Tamaño según la pantalla: cómodo en un portátil y sin quedarse
+        // pequeño en un monitor grande; centrada en el monitor del vídeo.
         let s = scale_of(owner);
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mut mi);
+        let wa = mi.rcWork;
+        let (aw, ah) = ((wa.right - wa.left) as f32, (wa.bottom - wa.top) as f32);
+        let w = (1000.0 * s).min(aw * 0.9).max((720.0 * s).min(aw));
+        let h = (760.0 * s).min(ah * 0.88).max((480.0 * s).min(ah));
+        let (x, y) = (wa.left + ((aw - w) / 2.0) as i32, wa.top + ((ah - h) / 2.0) as i32);
         let title = wide("Ajustes de Vidnamic");
         let hwnd = CreateWindowExW(
             0,
             class.as_ptr(),
             title.as_ptr(),
             WS_OVERLAPPEDWINDOW,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            (920.0 * s) as i32,
-            (680.0 * s) as i32,
+            x,
+            y,
+            w as i32,
+            h as i32,
             owner,
             std::ptr::null_mut(),
             hinstance,
@@ -128,10 +141,29 @@ pub fn open(owner: HWND, theme: Theme) {
                 drag: None,
                 hits: Vec::new(),
                 status: "Al día".into(),
+                default_status: default_status(),
+                capturing: None,
             })
         });
         ShowWindow(hwnd, SW_SHOWNORMAL);
     }
+}
+
+fn default_status() -> String {
+    let total = crate::defaults::VIDEO_EXTS.len();
+    match crate::defaults::count_defaults() {
+        n if n >= total => format!("Vidnamic ya abre los {total} formatos de vídeo"),
+        0 => format!("Asigna a Vidnamic los {total} formatos de vídeo (MP4, MKV, MOV, HEVC…) de una vez"),
+        n => format!("Vidnamic abre {n} de {total} formatos. Pulsa para asignarlos todos"),
+    }
+}
+
+/// Resultado de "Hacer predeterminado".
+pub fn set_default_status(text: &str) {
+    with(|s| {
+        s.default_status = text.into();
+        s.invalidate();
+    });
 }
 
 /// Mensaje de estado de las actualizaciones (lo muestra la sección).
@@ -163,21 +195,48 @@ impl Settings {
                 PostMessageW(self.owner, WM_SETTINGS_ACTION, ACTION_OPEN_CONFIG, 0);
             },
             Key::MakeDefault => unsafe {
+                self.default_status = "Asignando formatos de vídeo…".into();
                 PostMessageW(self.owner, WM_SETTINGS_ACTION, ACTION_MAKE_DEFAULT, 0);
             },
             _ => {
                 let n = settings_ui::apply(&self.theme, key, v);
-                if n == self.theme {
-                    return;
-                }
-                self.theme = n.clone();
-                let ptr = Box::into_raw(Box::new(n)) as LPARAM;
-                if unsafe { PostMessageW(self.owner, WM_SETTINGS_CHANGED, 0, ptr) } == 0 {
-                    drop(unsafe { Box::from_raw(ptr as *mut Theme) });
-                }
+                self.set(n);
             }
         }
         self.invalidate();
+    }
+
+    fn set(&mut self, n: Theme) {
+        if n == self.theme {
+            return;
+        }
+        self.theme = n.clone();
+        let ptr = Box::into_raw(Box::new(n)) as LPARAM;
+        if unsafe { PostMessageW(self.owner, WM_SETTINGS_CHANGED, 0, ptr) } == 0 {
+            drop(unsafe { Box::from_raw(ptr as *mut Theme) });
+        }
+        self.invalidate();
+    }
+
+    /// Tecla pulsada mientras se espera un atajo. Devuelve falso si no se
+    /// estaba esperando ninguno.
+    fn capture_key(&mut self, vk: u16) -> bool {
+        let Some((i, slot)) = self.capturing else { return false };
+        if vk == VK_ESCAPE {
+            self.capturing = None;
+        } else if vk == VK_DELETE {
+            self.capturing = None;
+            let n = settings_ui::set_shortcut(&self.theme, i as usize, slot, None);
+            self.set(n);
+        } else if let Some(name) = crate::keys::name_from_vk(vk) {
+            self.capturing = None;
+            let n = settings_ui::set_shortcut(&self.theme, i as usize, slot, Some(&name));
+            self.set(n);
+        } else {
+            return true; // solo un modificador: seguir esperando
+        }
+        self.invalidate();
+        true
     }
 
     fn invalidate(&self) {
@@ -203,6 +262,8 @@ impl Settings {
                 scale: scale_of(self.hwnd),
                 version: crate::update::CURRENT,
                 status: &self.status,
+                default_status: &self.default_status,
+                capturing: self.capturing,
             };
             let (hits, content_h) = settings_ui::render(&mut pm, &view, &Fonts { regular: &self.regular, bold: &self.bold });
             self.hits = hits;
@@ -302,6 +363,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     (Part::Nav(i), _) => {
                         s.section = i;
                         s.scroll = 0.0;
+                        s.capturing = None;
+                        s.invalidate();
+                    }
+                    (Part::KeySlot(slot), Some(Key::Shortcut(i))) => {
+                        s.capturing = if s.capturing == Some((i, slot)) { None } else { Some((i, slot)) };
                         s.invalidate();
                     }
                     (Part::Slider { .. }, Some(key)) => {
@@ -328,10 +394,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             with(|s| s.scroll_by(-delta / 120.0 * 60.0 * scale_of(hwnd)));
             0
         }
-        WM_KEYDOWN if wparam == VK_ESCAPE as usize => {
-            DestroyWindow(hwnd);
-            0
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            if with(|s| s.capture_key(wparam as u16)) == Some(true) {
+                return 0;
+            }
+            if wparam == VK_ESCAPE as usize {
+                DestroyWindow(hwnd);
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
+        // Sin pitido al capturar atajos con Alt.
+        WM_SYSCHAR if with(|s| s.capturing.is_some()) == Some(true) => 0,
         WM_DESTROY => {
             SETTINGS.with(|s| s.borrow_mut().take());
             0

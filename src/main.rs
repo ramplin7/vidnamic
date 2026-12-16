@@ -10,6 +10,10 @@
 
 #[cfg(windows)]
 mod mpv;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod defaults;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod keys;
 #[cfg(windows)]
 mod menu;
 #[cfg(windows)]

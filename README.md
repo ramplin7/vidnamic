@@ -14,7 +14,7 @@ Reproductor de vídeo minimalista para Windows pensado para una sola cosa: abrir
 
 Última versión: [Releases](https://github.com/ramplin7/vidnamic/releases/latest).
 
-- **`Vidnamic-setup.exe` (recomendado):** instalador sin permisos de administrador. Crea el acceso en el menú Inicio, registra Vidnamic para los formatos de vídeo habituales (mp4, mkv, avi, mov, webm…) y al terminar abre *Aplicaciones predeterminadas* para que lo elijas como reproductor con un clic. Windows no permite que ninguna app (tampoco VLC) se ponga sola como predeterminada.
+- **`Vidnamic-setup.exe` (recomendado):** instalador sin permisos de administrador. Crea el acceso en el menú Inicio, registra Vidnamic para los formatos de vídeo habituales (mp4, mkv, avi, mov, webm…) y abre *Aplicaciones predeterminadas*. Después, **Ajustes → General → Hacer predeterminado** asigna los formatos de una vez; si tu Windows 11 exige confirmarlo, abre su ficha en Configuración, donde basta un clic en *Establecer como predeterminado*.
 - **`Vidnamic-windows-x64.zip`:** versión portable, sin instalar.
 
 ## Actualizaciones
@@ -30,8 +30,12 @@ Se instala una sola vez; los parches llegan desde la propia app. Unos segundos d
 - **Barra de controles propia**: play/pausa, fotograma anterior/siguiente, progreso con **miniatura del fotograma** al pasar o arrastrar, tiempo, volumen, subtítulos, menú y pantalla completa.
 - Arrastrar la barra va al **fotograma exacto** (se puede cambiar a fotogramas clave en Ajustes para equipos lentos).
 - Clic en el vídeo pausa, doble clic pantalla completa, rueda volumen, **clic derecho abre el menú**.
+- La barra aparece al mover el ratón y se oculta (junto con el cursor) al dejarlo quieto o salir de la ventana; nunca con el ratón encima. Con *Al bajar el ratón* solo aparece en la franja de abajo y se queda mientras el ratón esté ahí.
+- Al final del vídeo, *reproducir* vuelve a empezar.
 
 ### Atajos de teclado
+
+Los gestiona Vidnamic (funcionan siempre, sin depender del foco de mpv) y se pueden cambiar en **Ajustes → Atajos de teclado**: clic en una tecla para cambiarla, `+` para añadir otra, `Supr` para quitarla. Los de fábrica:
 
 | Tecla | Acción |
 |---|---|
@@ -49,7 +53,7 @@ Se instala una sola vez; los parches llegan desde la propia app. Unos segundos d
 | `[` `]` · `Retroceso` | Velocidad −/+ · normal |
 | `C` · `V` | Cambiar / ocultar subtítulos |
 | `A` | Cambiar pista de audio |
-| `S` | Captura (Imágenes\Vidnamic) |
+| `S` | Captura (Imágenes › Vidnamic) |
 | `Ctrl+O` · `Ctrl+,` | Abrir vídeo · Ajustes |
 | `Q` · `Ctrl+W` | Salir recordando la posición |
 
@@ -59,10 +63,11 @@ Se instala una sola vez; los parches llegan desde la propia app. Unos segundos d
 
 Clic derecho → **Ajustes…** (o `Ctrl+,`). Todo se aplica al momento y se guarda en `%APPDATA%\Vidnamic\config.ini`:
 
-- **Apariencia**: tema (Vidnamic negro y amarillo, Fluent, Minimal, Cine, OLED, Neón), estilo de barra, color de acento, opacidad, esquinas, grosor de la barra de progreso y duración de las animaciones.
-- **Controles**: mostrarlos al mover el ratón o solo al bajarlo, mantenerlos u ocultarlos en pausa, tiempo hasta ocultar, tiempo restante, botones fotograma a fotograma y miniaturas.
+- **Apariencia**: vista previa en vivo de la barra, tema (Vidnamic negro y amarillo, Fluent, Minimal, Cine, OLED, Neón), estilo de barra, color de acento, opacidad, esquinas, grosor de la barra de progreso y duración de las animaciones.
+- **Controles**: mostrarlos al mover el ratón o solo al bajarlo, mantenerlos u ocultarlos en pausa, tiempo hasta ocultar, tiempo restante, botones fotograma a fotograma, miniaturas (fotograma exacto) y su tamaño.
+- **Atajos de teclado**: todos editables, con *Restablecer*.
 - **Reproducción**: búsqueda precisa, fluidez alta (interpolación) y recordar posición.
-- **General**: hacer Vidnamic el reproductor predeterminado de todos los formatos (abre Configuración en su ficha: Windows exige ese clic y no deja que ninguna app lo haga sola), versión y actualizaciones.
+- **General**: hacer Vidnamic el reproductor predeterminado de todos los formatos de una vez (comprueba cuántos ha aceptado Windows y, si alguno falta, abre su ficha en Configuración), versión y actualizaciones.
 
 **Formatos**: todo lo que reproduce FFmpeg, incluidos los vídeos del iPhone (HEVC/H.265 en .mov), con decodificación por hardware y sin necesitar la extensión HEVC de Microsoft. El instalador registra 36 extensiones (mp4, mkv, mov, qt, hevc, h265, webm, avi, ts, m2ts…).
 

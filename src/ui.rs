@@ -19,11 +19,32 @@ use crate::theme::{BarStyle, Color, Theme};
 
 /// Hueco encima de la barra para el globo con el tiempo al pasar por el progreso.
 const TOOLTIP_SPACE: f32 = 40.0;
-/// Hueco si además se enseña la miniatura del vídeo.
-const THUMB_SPACE: f32 = 176.0;
-/// Ancho máximo de la miniatura (px a 100 %).
-pub const THUMB_W: f32 = 224.0;
-const THUMB_MAX_H: f32 = 140.0;
+/// Ancho de la miniatura (px a 100 %) según el tamaño elegido en Ajustes.
+pub fn thumb_width(theme: &Theme) -> f32 {
+    match theme.thumb_size {
+        0 => 128.0,
+        2 => 224.0,
+        _ => 168.0,
+    }
+}
+
+/// Alto máximo de la miniatura respecto a su ancho (vídeos verticales).
+const THUMB_MAX_ASPECT: f32 = 0.6;
+
+/// Escala de la barra: la de Windows (DPI) ajustada al tamaño de la ventana,
+/// para que no tape media pantalla en ventanas pequeñas ni se quede diminuta
+/// en monitores grandes.
+pub fn ui_scale(width: u32, dpi_scale: f32) -> f32 {
+    let logical = width as f32 / dpi_scale.max(0.5);
+    let k = if logical < 900.0 {
+        (logical / 900.0).max(0.8)
+    } else if logical > 1920.0 {
+        (logical / 1920.0).min(1.25)
+    } else {
+        1.0
+    };
+    dpi_scale * k
+}
 
 /// Fotograma pequeño para la vista previa de la barra de progreso.
 pub struct Thumb {
@@ -193,7 +214,7 @@ pub struct Layout {
 /// Alto de la ventana de la barra (incluye el hueco del globo de tiempo).
 pub fn overlay_height(theme: &Theme, scale: f32) -> u32 {
     let (panel_h, margin) = panel_metrics(theme);
-    let space = if theme.thumbnails { THUMB_SPACE } else { TOOLTIP_SPACE };
+    let space = if theme.thumbnails { thumb_width(theme) * THUMB_MAX_ASPECT + 36.0 } else { TOOLTIP_SPACE };
     ((space + panel_h + margin) * scale).ceil() as u32
 }
 
@@ -205,8 +226,9 @@ fn panel_metrics(theme: &Theme) -> (f32, f32) {
     }
 }
 
+/// `scale` es la escala de Windows (DPI); aquí se adapta al ancho.
 pub fn layout(theme: &Theme, width: u32, scale: f32) -> Layout {
-    let s = scale;
+    let s = ui_scale(width, scale);
     let height = overlay_height(theme, s);
     let (panel_h, margin) = panel_metrics(theme);
     let w = width as f32;
@@ -257,6 +279,13 @@ pub fn layout(theme: &Theme, width: u32, scale: f32) -> Layout {
         subs,
         menu,
         fullscreen,
+    }
+}
+
+impl Layout {
+    /// Distancia desde el borde inferior de la ventana hasta lo alto del panel.
+    pub fn panel_reach(&self) -> f32 {
+        self.height as f32 - self.panel.y
     }
 }
 
@@ -391,7 +420,7 @@ pub(crate) fn fill_circle(pm: &mut Pixmap, cx: f32, cy: f32, r: f32, c: Color) {
     }
 }
 
-fn stroke(pm: &mut Pixmap, path: Option<tiny_skia::Path>, width: f32, c: Color) {
+pub(crate) fn stroke(pm: &mut Pixmap, path: Option<tiny_skia::Path>, width: f32, c: Color) {
     if let Some(path) = path {
         let st = Stroke { width, line_cap: LineCap::Round, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
         pm.stroke_path(&path, &paint(c), &st, Transform::identity(), None);
@@ -629,8 +658,8 @@ pub fn render(
         let mut label_y = l.seek.y - lh - 8.0 * s;
         if let (true, Some(th_img)) = (theme.thumbnails, thumb) {
             let (iw, ih) = (th_img.pixmap.width() as f32, th_img.pixmap.height() as f32);
-            let w = THUMB_W * s;
-            let h = (w * ih / iw).min(THUMB_MAX_H * s);
+            let w = thumb_width(theme) * s;
+            let h = (w * ih / iw).min(w * THUMB_MAX_ASPECT);
             let w = h * iw / ih;
             let tx = (x - w / 2.0).clamp(4.0 * s, l.width as f32 - w - 4.0 * s);
             let ty = l.seek.y - h - 14.0 * s;

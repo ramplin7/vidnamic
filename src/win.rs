@@ -34,6 +34,11 @@ const WM_UPDATE_AVAILABLE: u32 = WM_APP + 2;
 /// lparam: Box<Result<update::Ready, String>> con el resultado de prepararla.
 const WM_UPDATE_DONE: u32 = WM_APP + 3;
 const TIMER_CONFIG: usize = 1;
+const TIMER_UPDATES: usize = 2;
+/// Mientras la app sigue abierta, volver a mirar si hay versión nueva.
+const UPDATE_RECHECK_MS: u32 = 4 * 60 * 60 * 1000;
+/// Búsqueda manual sin novedades: lparam sin usar.
+const WM_UPDATE_NONE: u32 = WM_APP + 4;
 /// Retraso antes de consultar GitHub, para no competir con el primer fotograma.
 const UPDATE_CHECK_DELAY_MS: u64 = 3000;
 const COPYDATA_OPEN: usize = 0x5644_4E01; // "VDN" + 1
@@ -523,6 +528,10 @@ fn show_menu(hwnd: HWND) {
                 ShellExecuteW(hwnd, verb.as_ptr(), path.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL)
             };
         }
+        Choice::CheckUpdates => {
+            with_mpv(|m| m.command(&["show-text", "Buscando actualizaciones…", "3000"]));
+            check_updates(hwnd, true, 0);
+        }
         Choice::About => with_mpv(|m| {
             m.command(&["show-text", &format!("Vidnamic v{}", crate::update::CURRENT), "2000"])
         }),
@@ -591,14 +600,27 @@ fn start_update_check(hwnd: HWND) {
         return;
     }
     update::cleanup_old();
+    check_updates(hwnd, false, UPDATE_CHECK_DELAY_MS);
+    unsafe { SetTimer(hwnd, TIMER_UPDATES, UPDATE_RECHECK_MS, None) };
+}
+
+/// Consulta GitHub en un hilo aparte. Si `manual`, también avisa cuando no
+/// hay nada nuevo.
+fn check_updates(hwnd: HWND, manual: bool, delay_ms: u64) {
     let hwnd = hwnd as isize; // HWND no es Send; se pasa como número.
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(UPDATE_CHECK_DELAY_MS));
-        if let Some(tag) = update::check() {
-            let ptr = Box::into_raw(Box::new(tag)) as LPARAM;
-            if unsafe { PostMessageW(hwnd as HWND, WM_UPDATE_AVAILABLE, 0, ptr) } == 0 {
-                drop(unsafe { Box::from_raw(ptr as *mut String) });
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        match update::check() {
+            Some(tag) => {
+                let ptr = Box::into_raw(Box::new(tag)) as LPARAM;
+                if unsafe { PostMessageW(hwnd as HWND, WM_UPDATE_AVAILABLE, 0, ptr) } == 0 {
+                    drop(unsafe { Box::from_raw(ptr as *mut String) });
+                }
             }
+            None if manual => unsafe {
+                PostMessageW(hwnd as HWND, WM_UPDATE_NONE, 0, 0);
+            },
+            None => {}
         }
     });
 }
@@ -682,6 +704,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_OVERLAY_ACTION => {
             overlay_action(hwnd, wparam, lparam);
+            0
+        }
+        WM_TIMER if wparam == TIMER_UPDATES => {
+            // No interrumpir si ya hay un aviso o una instalación en marcha.
+            if toast::current_state().is_none() {
+                check_updates(hwnd, false, 0);
+            }
+            0
+        }
+        WM_UPDATE_NONE => {
+            let msg = format!("Tienes la última versión (v{})", update::CURRENT);
+            with_mpv(|m| m.command(&["show-text", &msg, "2500"]));
             0
         }
         WM_TIMER if wparam == TIMER_CONFIG => {

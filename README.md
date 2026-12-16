@@ -19,7 +19,7 @@ Reproductor de vídeo minimalista para Windows pensado para una sola cosa: abrir
 
 ## Actualizaciones
 
-Unos segundos después de abrir, Vidnamic consulta en segundo plano la última release de GitHub. Si hay una versión nueva aparece un aviso en la esquina del vídeo con **Actualizar** y **Más tarde**. Al actualizar descarga la versión nueva (el instalador si está instalado, el .zip si es portable), la aplica y se reabre en el mismo punto del vídeo.
+Se instala una sola vez; los parches llegan desde la propia app. Unos segundos después de abrir (y cada 4 horas si sigue abierto) Vidnamic consulta en segundo plano la última release de GitHub; también se puede forzar con clic derecho → *Buscar actualizaciones*. Si hay una versión nueva aparece un aviso en la esquina del vídeo con **Actualizar** y **Más tarde**. Al actualizar descarga la versión nueva (el instalador si está instalado, el .zip si es portable), la aplica y se reabre en el mismo punto del vídeo.
 
 - Para publicar una versión: sube `version` en `Cargo.toml`, haz push a `main` y pulsa **Run workflow** en [Actions → build](https://github.com/ramplin7/vidnamic/actions/workflows/build.yml). El workflow compila, crea el instalador y publica la release `vX.Y.Z`.
 - Para desactivar la comprobación: variable de entorno `VIDNAMIC_NO_UPDATE=1`.

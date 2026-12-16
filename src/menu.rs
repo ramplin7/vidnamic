@@ -19,6 +19,7 @@ pub enum Choice {
     ToggleRemaining,
     ToggleSmooth,
     EditConfig,
+    CheckUpdates,
     About,
 }
 
@@ -111,6 +112,7 @@ pub fn show(owner: HWND, cur: &Current) -> Option<Choice> {
         add(root, 501, "Fluidez alta (interpolar fotogramas)", cur.smooth);
         add(root, 502, "Editar configuración…", false);
         sep(root);
+        add(root, 601, "Buscar actualizaciones", false);
         add(root, 600, &format!("Vidnamic v{}", crate::update::CURRENT), false);
 
         let mut pt = POINT { x: 0, y: 0 };
@@ -131,6 +133,7 @@ pub fn show(owner: HWND, cur: &Current) -> Option<Choice> {
             501 => Choice::ToggleSmooth,
             502 => Choice::EditConfig,
             600 => Choice::About,
+            601 => Choice::CheckUpdates,
             _ => return None,
         })
     }

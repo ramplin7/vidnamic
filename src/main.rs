@@ -1,0 +1,25 @@
+//! Vidnamic: reproductor de vídeo minimalista y ultrarrápido.
+//!
+//! Principios (los mismos que hacen rápido a RustyFiles):
+//! - Binario nativo pequeño, sin runtime.
+//! - La ventana se muestra antes de tocar el disco; el archivo se abre en los
+//!   hilos de libmpv y el hilo de la UI nunca se bloquea.
+//! - Decodificación y presentación en la GPU (D3D11 + hwdec).
+//! - Instancia única: un segundo doble clic reutiliza la ventana abierta.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod mpv;
+#[cfg(windows)]
+mod win;
+
+#[cfg(windows)]
+fn main() {
+    win::run();
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("Vidnamic solo soporta Windows por ahora.");
+    std::process::exit(1);
+}

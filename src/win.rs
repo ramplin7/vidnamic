@@ -1,0 +1,378 @@
+//! Ventana Win32 mínima que aloja a libmpv.
+//!
+//! No hay framework de UI: una ventana nativa negra que aparece al instante,
+//! y libmpv pinta el vídeo dentro con D3D11. Los controles en pantalla (OSC)
+//! y los atajos de teclado son los de mpv.
+
+use std::cell::RefCell;
+use std::ffi::{c_void, OsStr, OsString};
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::PathBuf;
+
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::HiDpi::*;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows_sys::Win32::UI::Shell::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use crate::mpv::{self, Event, Mpv};
+
+const CLASS_NAME: &str = "VidnamicWindow";
+const APP_NAME: &str = "Vidnamic";
+const WM_MPV_WAKEUP: u32 = WM_APP + 1;
+const COPYDATA_OPEN: usize = 0x5644_4E01; // "VDN" + 1
+
+struct State {
+    mpv: Mpv,
+    fullscreen: bool,
+    placement: WINDOWPLACEMENT,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+}
+
+fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+    s.as_ref().encode_wide().chain(Some(0)).collect()
+}
+
+fn error_box(msg: &str) {
+    let (text, title) = (wide(msg), wide(APP_NAME));
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_ICONERROR) };
+}
+
+/// Primer argumento convertido en ruta absoluta (la segunda instancia puede
+/// tener otro directorio de trabajo).
+fn file_arg() -> Option<PathBuf> {
+    let arg = std::env::args_os().nth(1)?;
+    let p = PathBuf::from(arg);
+    // Las URL (http://, etc.) se pasan tal cual.
+    if p.to_string_lossy().contains("://") {
+        return Some(p);
+    }
+    std::path::absolute(&p).ok().or(Some(p))
+}
+
+pub fn run() {
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+
+    let file = file_arg();
+
+    // Instancia única: si ya hay una ventana abierta, le pasamos el archivo y salimos.
+    let mutex_name = wide("Local\\Vidnamic.Instance");
+    let _mutex = unsafe { CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr()) };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS && forward_to_existing(file.as_deref()) {
+        return;
+    }
+
+    let hwnd = match create_window() {
+        Some(h) => h,
+        None => return error_box("No se pudo crear la ventana."),
+    };
+
+    // La ventana ya es visible: a partir de aquí todo lo lento ocurre en los hilos de mpv.
+    let mpv = match init_mpv(hwnd) {
+        Ok(m) => m,
+        Err(e) => return error_box(&format!("No se pudo iniciar libmpv:\n{e}")),
+    };
+    if let Some(f) = &file {
+        mpv.command_async(&["loadfile", &f.to_string_lossy()]);
+    }
+    STATE.with(|s| {
+        *s.borrow_mut() = Some(State {
+            mpv,
+            fullscreen: false,
+            placement: unsafe { std::mem::zeroed() },
+        })
+    });
+
+    let mut msg: MSG = unsafe { std::mem::zeroed() };
+    while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+        unsafe {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+fn forward_to_existing(file: Option<&std::path::Path>) -> bool {
+    let class = wide(CLASS_NAME);
+    // La primera instancia puede estar creando su ventana justo ahora.
+    for _ in 0..50 {
+        let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+        if !hwnd.is_null() {
+            if let Some(f) = file {
+                let data: Vec<u16> = f.as_os_str().encode_wide().collect();
+                let cds = COPYDATASTRUCT {
+                    dwData: COPYDATA_OPEN,
+                    cbData: (data.len() * 2) as u32,
+                    lpData: data.as_ptr() as *mut c_void,
+                };
+                unsafe { SendMessageW(hwnd, WM_COPYDATA, 0, &cds as *const _ as LPARAM) };
+            }
+            unsafe {
+                if IsIconic(hwnd) != 0 {
+                    ShowWindow(hwnd, SW_RESTORE);
+                }
+                SetForegroundWindow(hwnd);
+            }
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    false
+}
+
+fn create_window() -> Option<HWND> {
+    unsafe {
+        let hinstance = GetModuleHandleW(std::ptr::null());
+        let class = wide(CLASS_NAME);
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(wndproc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinstance,
+            hIcon: LoadIconW(hinstance, 1 as _),
+            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+            hbrBackground: GetStockObject(BLACK_BRUSH) as HBRUSH,
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: class.as_ptr(),
+            hIconSm: std::ptr::null_mut(),
+        };
+        if RegisterClassExW(&wc) == 0 {
+            return None;
+        }
+        let title = wide(APP_NAME);
+        let hwnd = CreateWindowExW(
+            WS_EX_ACCEPTFILES,
+            class.as_ptr(),
+            title.as_ptr(),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            1280,
+            720,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            hinstance,
+            std::ptr::null(),
+        );
+        if hwnd.is_null() {
+            return None;
+        }
+        ShowWindow(hwnd, SW_SHOWNORMAL);
+        UpdateWindow(hwnd);
+        Some(hwnd)
+    }
+}
+
+fn init_mpv(hwnd: HWND) -> Result<Mpv, String> {
+    let mpv = Mpv::create().ok_or("mpv_create devolvió NULL")?;
+    mpv.set_option_i64("wid", hwnd as i64)?;
+
+    // Arranque rápido: no leer mpv.conf del usuario, no buscar scripts,
+    // no sondear youtube-dl/yt-dlp (lo más lento del arranque de mpv).
+    mpv.set_option("config", "no")?;
+    mpv.set_option("load-scripts", "no")?;
+    mpv.set_option("ytdl", "no")?;
+
+    // Vídeo en la GPU.
+    mpv.set_option("vo", "gpu-next")?;
+    mpv.set_option("gpu-api", "d3d11")?;
+    mpv.set_option("hwdec", "auto-safe")?;
+
+    // Interfaz: controles en pantalla y atajos estándar de mpv.
+    mpv.set_option("osc", "yes")?;
+    mpv.set_option("input-default-bindings", "yes")?;
+    mpv.set_option("input-vo-keyboard", "yes")?;
+    mpv.set_option("cursor-autohide", "1000")?;
+
+    // Comportamiento de reproductor de escritorio.
+    mpv.set_option("idle", "yes")?;
+    mpv.set_option("force-window", "yes")?;
+    mpv.set_option("keep-open", "yes")?;
+
+    // Recordar la posición de cada vídeo.
+    mpv.set_option("save-position-on-quit", "yes")?;
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        let dir = PathBuf::from(appdata).join(APP_NAME).join("watch_later");
+        let dir = dir.to_string_lossy();
+        if mpv.set_option("watch-later-dir", &dir).is_err() {
+            mpv.set_option("watch-later-directory", &dir)?; // mpv antiguo
+        }
+    }
+
+    mpv.initialize()?;
+    mpv.observe("media-title", mpv::FORMAT_STRING);
+    mpv.observe("fullscreen", mpv::FORMAT_FLAG);
+    mpv.set_wakeup_callback(on_mpv_wakeup, hwnd);
+    Ok(mpv)
+}
+
+/// Se llama desde un hilo de mpv: solo avisa al hilo de la UI.
+extern "C" fn on_mpv_wakeup(hwnd: *mut c_void) {
+    unsafe { PostMessageW(hwnd, WM_MPV_WAKEUP, 0, 0) };
+}
+
+fn with_mpv(f: impl FnOnce(&Mpv)) {
+    STATE.with(|s| {
+        if let Ok(s) = s.try_borrow() {
+            if let Some(st) = s.as_ref() {
+                f(&st.mpv);
+            }
+        }
+    });
+}
+
+fn open_path(path: &OsString) {
+    let p = path.to_string_lossy().into_owned();
+    with_mpv(|m| m.command_async(&["loadfile", &p]));
+}
+
+fn handle_mpv_events(hwnd: HWND) {
+    // Vaciar la cola primero y actuar después, para no reentrar en el estado.
+    let mut events = Vec::new();
+    with_mpv(|m| {
+        while let Some(ev) = m.poll_event() {
+            events.push(ev);
+        }
+    });
+    for ev in events {
+        match ev {
+            Event::Shutdown => unsafe {
+                DestroyWindow(hwnd);
+            },
+            Event::PropertyString(name, value) if name == "media-title" => {
+                let title = match value {
+                    Some(t) if !t.is_empty() => format!("{t} — {APP_NAME}"),
+                    _ => APP_NAME.to_string(),
+                };
+                let w = wide(title);
+                unsafe { SetWindowTextW(hwnd, w.as_ptr()) };
+            }
+            Event::PropertyFlag(name, on) if name == "fullscreen" => set_fullscreen(hwnd, on),
+            _ => {}
+        }
+    }
+}
+
+/// Pantalla completa sin bordes, gestionada por nosotros porque mpv no puede
+/// cambiar el tamaño de una ventana que no es suya.
+fn set_fullscreen(hwnd: HWND, on: bool) {
+    let mut placement: WINDOWPLACEMENT = unsafe { std::mem::zeroed() };
+    let already = STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        let st = s.as_mut().unwrap();
+        let already = st.fullscreen == on;
+        st.fullscreen = on;
+        if !already && !on {
+            placement = st.placement;
+        }
+        already
+    });
+    if already {
+        return;
+    }
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        if on {
+            let mut saved: WINDOWPLACEMENT = std::mem::zeroed();
+            saved.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+            GetWindowPlacement(hwnd, &mut saved);
+            STATE.with(|s| s.borrow_mut().as_mut().unwrap().placement = saved);
+
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut mi);
+            let r = mi.rcMonitor;
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style & !(WS_OVERLAPPEDWINDOW as isize));
+            SetWindowPos(
+                hwnd,
+                HWND_TOP,
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+            );
+        } else {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_OVERLAPPEDWINDOW as isize);
+            SetWindowPlacement(hwnd, &placement);
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+fn focus_video(hwnd: HWND) {
+    unsafe {
+        let child = GetWindow(hwnd, GW_CHILD);
+        if !child.is_null() {
+            SetFocus(child);
+        }
+    }
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_MPV_WAKEUP => {
+            handle_mpv_events(hwnd);
+            0
+        }
+        WM_COPYDATA => {
+            let cds = &*(lparam as *const COPYDATASTRUCT);
+            if cds.dwData == COPYDATA_OPEN && !cds.lpData.is_null() {
+                let units = std::slice::from_raw_parts(cds.lpData as *const u16, cds.cbData as usize / 2);
+                open_path(&OsString::from_wide(units));
+            }
+            1
+        }
+        WM_DROPFILES => {
+            let hdrop = wparam as HDROP;
+            let len = DragQueryFileW(hdrop, 0, std::ptr::null_mut(), 0);
+            if len > 0 {
+                let mut buf = vec![0u16; len as usize + 1];
+                DragQueryFileW(hdrop, 0, buf.as_mut_ptr(), buf.len() as u32);
+                buf.truncate(len as usize);
+                open_path(&OsString::from_wide(&buf));
+            }
+            DragFinish(hdrop);
+            0
+        }
+        WM_SETFOCUS | WM_ACTIVATE => {
+            focus_video(hwnd);
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_CLOSE => {
+            // "quit" guarda la posición; mpv responde con SHUTDOWN y entonces cerramos.
+            let mut sent = false;
+            with_mpv(|m| {
+                m.command_async(&["quit"]);
+                sent = true;
+            });
+            if !sent {
+                DestroyWindow(hwnd);
+            }
+            0
+        }
+        WM_DESTROY => {
+            STATE.with(|s| s.borrow_mut().take()); // mpv_terminate_destroy
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}

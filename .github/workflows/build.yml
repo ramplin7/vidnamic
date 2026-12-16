@@ -1,0 +1,40 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Descargar libmpv (build de desarrollo)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $url = gh api repos/zhongfly/mpv-winbuild/releases/latest --jq '.assets[] | select(.name | test("^mpv-dev-x86_64-[0-9]")) | .browser_download_url' | Select-Object -First 1
+          Invoke-WebRequest $url -OutFile mpv-dev.7z
+          7z x mpv-dev.7z -ompv-dev
+          # MSVC acepta la librería de importación de MinGW renombrada.
+          Copy-Item mpv-dev/libmpv.dll.a mpv-dev/mpv.lib
+
+      - name: Compilar
+        run: cargo build --release
+        env:
+          LIBMPV_DIR: ${{ github.workspace }}\mpv-dev
+
+      - name: Empaquetar
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/vidnamic.exe dist/
+          Copy-Item mpv-dev/libmpv-2.dll dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vidnamic-windows-x64
+          path: dist

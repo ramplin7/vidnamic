@@ -67,7 +67,7 @@ Clic derecho → **Ajustes…** (o `Ctrl+,`). Todo se aplica al momento y se gua
 - **Controles**: mostrarlos al mover el ratón o solo al bajarlo, mantenerlos u ocultarlos en pausa, tiempo hasta ocultar, tiempo restante, botones fotograma a fotograma, miniaturas (fotograma exacto) y su tamaño.
 - **Atajos de teclado**: todos editables, con *Restablecer*.
 - **Reproducción**: búsqueda precisa, fluidez alta (interpolación) y recordar posición.
-- **General**: hacer Vidnamic el reproductor predeterminado de todos los formatos de una vez (comprueba cuántos ha aceptado Windows y, si alguno falta, abre su ficha en Configuración), versión y actualizaciones.
+- **General**: hacer Vidnamic el reproductor predeterminado. El botón asigna todos los formatos y comprueba cuántos acepta Windows. Las versiones recientes de Windows 11 protegen esta asignación (*UserChoiceLatest*) y ninguna app puede completarla en silencio: en ese caso Vidnamic abre su ficha en *Configuración*, donde basta un clic en **Establecer como predeterminado** para todos los formatos a la vez. También versión y actualizaciones.
 
 **Formatos**: todo lo que reproduce FFmpeg, incluidos los vídeos del iPhone (HEVC/H.265 en .mov), con decodificación por hardware y sin necesitar la extensión HEVC de Microsoft. El instalador registra 36 extensiones (mp4, mkv, mov, qt, hevc, h265, webm, avi, ts, m2ts…).
 

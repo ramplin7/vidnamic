@@ -153,7 +153,7 @@ fn default_status() -> String {
     let total = crate::defaults::VIDEO_EXTS.len();
     match crate::defaults::count_defaults() {
         n if n >= total => format!("Vidnamic ya abre los {total} formatos de vídeo"),
-        0 => format!("Asigna a Vidnamic los {total} formatos de vídeo (MP4, MKV, MOV, HEVC…) de una vez"),
+        0 => format!("Asigna los {total} formatos de vídeo (MP4, MKV, MOV, HEVC…). En Windows 11 reciente, Windows pedirá un clic para confirmarlo"),
         n => format!("Vidnamic abre {n} de {total} formatos. Pulsa para asignarlos todos"),
     }
 }

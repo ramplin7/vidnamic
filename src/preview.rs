@@ -97,9 +97,10 @@ fn run(rx: Receiver<Req>, target: isize) {
         ("idle", "yes"),
         ("keep-open", "always"),
         ("hr-seek", "yes"),
-        ("hr-seek-framedrop", "yes"),
-        // Decodificar en la GPU y copiar a memoria (rápido incluso con HEVC 4K).
-        ("hwdec", "auto-copy-safe"),
+        ("hr-seek-framedrop", "no"),
+        // Decodificación por software: una miniatura de 384 px es rápida y
+        // el fotograma sale siempre limpio (la GPU + copia a veces lo rompe).
+        ("hwdec", "no"),
         ("cache", "no"),
         ("demuxer-readahead-secs", "0"),
         // Sin atajos que estropeen la imagen: el fotograma debe ser el real.

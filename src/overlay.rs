@@ -290,10 +290,24 @@ pub fn theme() -> Option<Theme> {
     with(|o| o.theme.clone())
 }
 
-/// La ventana principal se ha movido o ha cambiado de tamaño.
+/// La ventana principal se ha movido o ha cambiado de tamaño (incluido entrar
+/// o salir de pantalla completa).
 pub fn reposition() {
     with(|o| {
         o.layout = None;
+        if o.shown {
+            unsafe {
+                SetWindowPos(
+                    o.hwnd,
+                    HWND_TOP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                );
+            }
+        }
         o.redraw(true);
     });
 }
@@ -430,7 +444,18 @@ impl Overlay {
         self.shown = shown;
         if shown {
             self.redraw(true);
-            unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
+            unsafe {
+                ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                SetWindowPos(
+                    self.hwnd,
+                    HWND_TOP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                );
+            }
         }
         if self.theme.animation_ms == 0 {
             self.alpha = if shown { 1.0 } else { 0.0 };

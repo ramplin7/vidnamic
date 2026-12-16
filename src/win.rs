@@ -17,6 +17,7 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{CreateMutexW, OpenProcess, WaitForSingleObject};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -277,7 +278,7 @@ fn init_mpv(hwnd: HWND, theme: &Theme) -> Result<Mpv, String> {
     mpv.set_option("osd-font-size", "30")?;
     mpv.set_option("input-default-bindings", "no")?;
     mpv.set_option("input-vo-keyboard", "no")?;
-    mpv.set_option("cursor-autohide", "1000")?;
+    mpv.set_option("cursor-autohide", "no")?;
 
     // Comportamiento de reproductor de escritorio.
     mpv.set_option("idle", "yes")?;
@@ -371,6 +372,12 @@ fn handle_mpv_events(hwnd: HWND) {
             Event::PropertyFlag(name, on) if name == "fullscreen" => {
                 set_fullscreen(hwnd, on);
                 overlay::update_state(|s| s.fullscreen = on);
+                overlay::reposition();
+                overlay::poke();
+                unsafe {
+                    SetForegroundWindow(hwnd);
+                    SetFocus(hwnd);
+                }
             }
             Event::PropertyFlag(name, idle) if name == "idle-active" => {
                 IDLE.with(|i| i.set(idle));
@@ -1023,6 +1030,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             DragFinish(hdrop);
             0
+        }
+        WM_ACTIVATE => {
+            if wparam != 0 {
+                SetFocus(hwnd);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let repeat = lparam & (1 << 30) != 0;

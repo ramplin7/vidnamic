@@ -24,7 +24,7 @@ pub const SECTIONS: &[(Section, &str)] = &[
     (Section::Controls, "Controles"),
     (Section::Playback, "Reproducción"),
     (Section::Shortcuts, "Atajos de teclado"),
-    (Section::About, "Actualizaciones"),
+    (Section::About, "General"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +48,7 @@ pub enum Key {
     AutoUpdate,
     CheckUpdates,
     OpenConfig,
+    MakeDefault,
     Info,
 }
 
@@ -236,6 +237,12 @@ fn rows(section: Section, t: &Theme, version: &str, status: &str) -> Vec<Row> {
         ],
         Section::Shortcuts => SHORTCUTS.iter().map(|(k, d)| row(Key::Info, d, None, Control::Keys(k.to_string()))).collect(),
         Section::About => vec![
+            row(
+                Key::MakeDefault,
+                "Reproductor predeterminado",
+                Some("Abre Configuración: pulsa \"Establecer como predeterminado\" y Vidnamic abrirá todos tus vídeos"),
+                Control::Button("Hacer predeterminado".into()),
+            ),
             row(Key::Info, "Versión instalada", Some(status), Control::Text(format!("v{version}"))),
             row(Key::CheckUpdates, "Buscar actualizaciones", None, Control::Button("Buscar ahora".into())),
             row(

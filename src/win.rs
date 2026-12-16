@@ -518,6 +518,15 @@ fn open_settings(hwnd: HWND) {
     }
 }
 
+/// Windows no deja que ninguna app se ponga sola como predeterminada (lo
+/// protege con un hash). Lo más directo es abrir la ficha de Vidnamic en
+/// Configuración: en Windows 11 un botón la pone para todos los formatos.
+fn open_default_apps(hwnd: HWND) {
+    let uri = wide(format!("ms-settings:defaultapps?registeredAppUser={APP_NAME}"));
+    let verb = wide("open");
+    unsafe { ShellExecuteW(hwnd, verb.as_ptr(), uri.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+}
+
 fn open_config_file(hwnd: HWND) {
     let path = wide(config_path());
     let verb = wide("open");
@@ -681,7 +690,7 @@ fn show_idle_hint(idle: bool) {
 /// Diálogo "Abrir" de Windows.
 fn open_dialog(hwnd: HWND) {
     use windows_sys::Win32::UI::Controls::Dialogs::*;
-    let filter: Vec<u16> = "Vídeos\0*.mp4;*.m4v;*.mkv;*.webm;*.avi;*.mov;*.wmv;*.flv;*.mpg;*.mpeg;*.m2v;*.ts;*.m2ts;*.mts;*.3gp;*.3g2;*.ogv;*.vob;*.divx;*.asf;*.rm;*.rmvb;*.f4v;*.hevc\0Todos los archivos\0*.*\0\0"
+    let filter: Vec<u16> = "Vídeos\0*.mp4;*.m4v;*.mkv;*.mk3d;*.webm;*.avi;*.mov;*.qt;*.wmv;*.flv;*.mpg;*.mpeg;*.m2v;*.ts;*.m2t;*.m2ts;*.mts;*.3gp;*.3g2;*.ogv;*.ogm;*.vob;*.divx;*.asf;*.rm;*.rmvb;*.f4v;*.hevc;*.h265;*.265;*.h264;*.264;*.mxf;*.y4m\0Todos los archivos\0*.*\0\0"
         .encode_utf16()
         .collect();
     let mut buf = vec![0u16; 32768];
@@ -835,6 +844,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             match wparam {
                 crate::settings::ACTION_CHECK_UPDATES => check_updates(hwnd, true, 0),
                 crate::settings::ACTION_OPEN_CONFIG => open_config_file(hwnd),
+                crate::settings::ACTION_MAKE_DEFAULT => open_default_apps(hwnd),
                 _ => {}
             }
             0

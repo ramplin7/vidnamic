@@ -29,6 +29,7 @@ pub const WM_SETTINGS_CHANGED: u32 = WM_APP + 40;
 pub const WM_SETTINGS_ACTION: u32 = WM_APP + 41;
 pub const ACTION_CHECK_UPDATES: usize = 1;
 pub const ACTION_OPEN_CONFIG: usize = 2;
+pub const ACTION_MAKE_DEFAULT: usize = 3;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 struct Settings {
@@ -160,6 +161,9 @@ impl Settings {
             }
             Key::OpenConfig => unsafe {
                 PostMessageW(self.owner, WM_SETTINGS_ACTION, ACTION_OPEN_CONFIG, 0);
+            },
+            Key::MakeDefault => unsafe {
+                PostMessageW(self.owner, WM_SETTINGS_ACTION, ACTION_MAKE_DEFAULT, 0);
             },
             _ => {
                 let n = settings_ui::apply(&self.theme, key, v);

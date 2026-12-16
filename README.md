@@ -62,7 +62,9 @@ Clic derecho → **Ajustes…** (o `Ctrl+,`). Todo se aplica al momento y se gua
 - **Apariencia**: tema (Vidnamic negro y amarillo, Fluent, Minimal, Cine, OLED, Neón), estilo de barra, color de acento, opacidad, esquinas, grosor de la barra de progreso y duración de las animaciones.
 - **Controles**: mostrarlos al mover el ratón o solo al bajarlo, mantenerlos u ocultarlos en pausa, tiempo hasta ocultar, tiempo restante, botones fotograma a fotograma y miniaturas.
 - **Reproducción**: búsqueda precisa, fluidez alta (interpolación) y recordar posición.
-- **Actualizaciones**: buscar ahora o automáticamente.
+- **General**: hacer Vidnamic el reproductor predeterminado de todos los formatos (abre Configuración en su ficha: Windows exige ese clic y no deja que ninguna app lo haga sola), versión y actualizaciones.
+
+**Formatos**: todo lo que reproduce FFmpeg, incluidos los vídeos del iPhone (HEVC/H.265 en .mov), con decodificación por hardware y sin necesitar la extensión HEVC de Microsoft. El instalador registra 36 extensiones (mp4, mkv, mov, qt, hevc, h265, webm, avi, ts, m2ts…).
 
 ![Temas de la barra](docs/temas.png)
 

@@ -87,6 +87,9 @@ Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; 
 Root: HKA; Subkey: "Software\Classes\.mkv\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\{#AppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".mkv"; ValueData: "{#ProgId}"
 Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; ValueType: string; ValueName: ".mkv"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\.mk3d\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\{#AppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".mk3d"; ValueData: "{#ProgId}"
+Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; ValueType: string; ValueName: ".mk3d"; ValueData: ""
 Root: HKA; Subkey: "Software\Classes\.webm\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\{#AppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".webm"; ValueData: "{#ProgId}"
 Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; ValueType: string; ValueName: ".webm"; ValueData: ""
@@ -96,6 +99,9 @@ Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; 
 Root: HKA; Subkey: "Software\Classes\.mov\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\{#AppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".mov"; ValueData: "{#ProgId}"
 Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; ValueType: string; ValueName: ".mov"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\.qt\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\{#AppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".qt"; ValueData: "{#ProgId}"
+Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; ValueType: string; ValueName: ".qt"; ValueData: ""
 Root: HKA; Subkey: "Software\Classes\.wmv\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\{#AppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".wmv"; ValueData: "{#ProgId}"
 Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; ValueType: string; ValueName: ".wmv"; ValueData: ""
@@ -114,6 +120,9 @@ Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; 
 Root: HKA; Subkey: "Software\Classes\.ts\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\{#AppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".ts"; ValueData: "{#ProgId}"
 Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; ValueType: string; ValueName: ".ts"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\.m2t\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\{#AppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".m2t"; ValueData: "{#ProgId}"
+Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; ValueType: string; ValueName: ".m2t"; ValueData: ""
 Root: HKA; Subkey: "Software\Classes\.m2ts\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\{#AppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".m2ts"; ValueData: "{#ProgId}"
 Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; ValueType: string; ValueName: ".m2ts"; ValueData: ""
@@ -129,6 +138,9 @@ Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; 
 Root: HKA; Subkey: "Software\Classes\.ogv\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\{#AppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".ogv"; ValueData: "{#ProgId}"
 Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; ValueType: string; ValueName: ".ogv"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\.ogm\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\{#AppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".ogm"; ValueData: "{#ProgId}"
+Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; ValueType: string; ValueName: ".ogm"; ValueData: ""
 Root: HKA; Subkey: "Software\Classes\.vob\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\{#AppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".vob"; ValueData: "{#ProgId}"
 Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; ValueType: string; ValueName: ".vob"; ValueData: ""
@@ -150,6 +162,24 @@ Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; 
 Root: HKA; Subkey: "Software\Classes\.hevc\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\{#AppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".hevc"; ValueData: "{#ProgId}"
 Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; ValueType: string; ValueName: ".hevc"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\.h265\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\{#AppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".h265"; ValueData: "{#ProgId}"
+Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; ValueType: string; ValueName: ".h265"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\.265\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\{#AppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".265"; ValueData: "{#ProgId}"
+Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; ValueType: string; ValueName: ".265"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\.h264\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\{#AppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".h264"; ValueData: "{#ProgId}"
+Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; ValueType: string; ValueName: ".h264"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\.264\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\{#AppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".264"; ValueData: "{#ProgId}"
+Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; ValueType: string; ValueName: ".264"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\.mxf\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\{#AppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".mxf"; ValueData: "{#ProgId}"
+Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; ValueType: string; ValueName: ".mxf"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\.y4m\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\{#AppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".y4m"; ValueData: "{#ProgId}"
+Root: HKA; Subkey: "Software\Classes\Applications\vidnamic.exe\SupportedTypes"; ValueType: string; ValueName: ".y4m"; ValueData: ""
 
 [Run]
 ; Instalación normal: ofrecer abrir Aplicaciones predeterminadas en la ficha de Vidnamic.

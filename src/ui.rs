@@ -48,7 +48,8 @@ pub fn ui_scale(width: u32, dpi_scale: f32) -> f32 {
 
 /// Fotograma pequeño para la vista previa de la barra de progreso.
 pub struct Thumb {
-    pub pixmap: Pixmap,
+    /// Compartida con la caché de miniaturas (cambiar de una a otra no copia píxeles).
+    pub pixmap: std::rc::Rc<Pixmap>,
     /// Contador que cambia con cada miniatura nueva (para saber si repintar).
     pub generation: u64,
 }
@@ -667,7 +668,7 @@ pub fn render(
             fill_rrect(pm, tx - 1.0, ty - 1.0, w + 2.0, h + 2.0, r + 1.0, Color { r: 0, g: 0, b: 0, a: 140 });
             if let Some(path) = rrect(tx, ty, w, h, r) {
                 let shader = Pattern::new(
-                    th_img.pixmap.as_ref(),
+                    Pixmap::as_ref(&th_img.pixmap),
                     SpreadMode::Pad,
                     FilterQuality::Bilinear,
                     1.0,
@@ -744,7 +745,7 @@ mod tests {
             .unwrap();
             pm.fill_rect(Rect::from_xywh(0.0, 0.0, 320.0, 180.0).unwrap(), &Paint { shader, ..Default::default() }, Transform::identity(), None);
             fill_circle(&mut pm, 220.0, 70.0, 30.0, Color::rgb(255, 230, 150));
-            Some(Thumb { pixmap: pm, generation: 1 })
+            Some(Thumb { pixmap: std::rc::Rc::new(pm), generation: 1 })
         };
         for preset in crate::theme::PRESETS {
             let t = Theme::preset(preset);

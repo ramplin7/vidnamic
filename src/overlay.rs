@@ -11,6 +11,7 @@
 //! - La fuente se carga en un hilo aparte al arrancar.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use tiny_skia::Pixmap;
@@ -89,6 +90,12 @@ struct Overlay {
     thumb: Option<Thumb>,
     thumb_generation: u64,
     thumb_requested: f64,
+    /// Tira precargada: (segundo, imagen, id), ordenada por segundo.
+    story: Vec<(f64, Rc<Pixmap>, u64)>,
+    /// Último fotograma pedido por el ratón: (segundo, imagen, id).
+    live: Option<(f64, Rc<Pixmap>, u64)>,
+    /// Segundo bajo el ratón en la barra de progreso.
+    hover_t: Option<f64>,
     /// Tras soltar la barra, a dónde se ha saltado (para no "rebotar" al
     /// tiempo anterior mientras mpv llega al fotograma).
     seek_hold: Option<(f64, Instant)>,
@@ -178,6 +185,9 @@ pub fn create(owner: HWND, theme: Theme) {
                 thumb: None,
                 thumb_generation: 0,
                 thumb_requested: -1.0,
+                story: Vec::new(),
+                live: None,
+                hover_t: None,
                 seek_hold: None,
             })
         });
@@ -240,6 +250,8 @@ pub fn reset_preview() {
     with(|o| {
         o.thumb = None;
         o.thumb_requested = -1.0;
+        o.story.clear();
+        o.live = None;
     });
 }
 
@@ -556,21 +568,27 @@ impl Overlay {
 
     fn mouse_move(&mut self, x: f32, y: f32) {
         let Some(l) = self.layout.as_ref() else { return };
-        self.last_mouse = Instant::now();
         let hover = ui::hit_test(l, x, y);
+        let t = ui::seek_fraction(l, x) * self.state.duration;
+        let step = (self.state.duration / l.width.max(1) as f64).max(0.25);
+        let vol = (ui::volume_fraction(l, x) * 100.0).round();
+        self.last_mouse = Instant::now();
         self.pointer.hover = hover;
         self.pointer.x = Some(x);
         if self.theme.thumbnails
             && self.state.duration > 0.0
             && (hover == Some(Hit::Seek) || self.pointer.dragging == Some(Hit::Seek))
         {
-            let t = ui::seek_fraction(l, x) * self.state.duration;
-            // No pedir otra si apenas se ha movido (medio segundo o un píxel).
-            let step = (self.state.duration / l.width.max(1) as f64).max(0.5);
+            self.hover_t = Some(t);
+            // Al instante, la miniatura más cercana que ya tengamos.
+            self.pick_thumb();
+            // Y pedir la del punto exacto (no si apenas se ha movido).
             if (t - self.thumb_requested).abs() >= step {
                 self.thumb_requested = t;
                 preview::request(t);
             }
+        } else {
+            self.hover_t = None;
         }
         match self.pointer.dragging {
             Some(Hit::Seek) => {
@@ -579,7 +597,7 @@ impl Overlay {
                 self.post(ACT_SEEK_FAST, ms);
             }
             Some(Hit::Volume) => {
-                let v = (ui::volume_fraction(l, x) * 100.0).round();
+                let v = vol;
                 self.state.volume = v;
                 self.state.muted = false;
                 self.post(ACT_VOLUME, v as isize);
@@ -594,6 +612,38 @@ impl Overlay {
         };
         unsafe { TrackMouseEvent(&mut tme) };
         self.redraw(false);
+    }
+
+    /// Elige qué miniatura enseñar para el punto bajo el ratón: la pedida
+    /// (si es de ese punto) o la más cercana de la tira. Cambiar de una a otra
+    /// solo cambia un puntero: no se decodifica ni se copia nada.
+    fn pick_thumb(&mut self) {
+        let Some(t) = self.hover_t else { return };
+        let dur = self.state.duration.max(1.0);
+        // Distancia entre miniaturas de la tira (lo que se considera "cerca").
+        let spacing = if self.story.len() > 1 { dur / self.story.len() as f64 } else { dur };
+        let live_near = self.live.as_ref().filter(|(lt, _, _)| (lt - t).abs() <= (spacing / 2.0).max(0.6));
+        let nearest = if self.story.is_empty() {
+            None
+        } else {
+            let i = self.story.partition_point(|(st, _, _)| *st < t);
+            let a = i.checked_sub(1).map(|j| &self.story[j]);
+            let b = self.story.get(i);
+            match (a, b) {
+                (Some(a), Some(b)) => Some(if (t - a.0).abs() <= (b.0 - t).abs() { a } else { b }),
+                (a, b) => a.or(b),
+            }
+        };
+        // La pedida gana si está igual o más cerca que la de la tira.
+        let choice = match (live_near, nearest) {
+            (Some(l), Some(n)) => Some(if (l.0 - t).abs() <= (n.0 - t).abs() + 0.05 { l } else { n }),
+            (l, n) => l.or(n).or(self.live.as_ref()),
+        };
+        if let Some((_, pm, id)) = choice {
+            if self.thumb.as_ref().map(|th| th.generation) != Some(*id) {
+                self.thumb = Some(Thumb { pixmap: pm.clone(), generation: *id });
+            }
+        }
     }
 
     fn seek_ms(&self, x: f32) -> isize {
@@ -673,10 +723,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         preview::WM_PREVIEW_FRAME => {
             let f = *Box::from_raw(lparam as *mut preview::Frame);
             with(|o| {
+                if f.generation != preview::generation() {
+                    return; // de un vídeo anterior
+                }
                 let size = tiny_skia::IntSize::from_wh(f.width, f.height);
-                if let Some(pm) = size.and_then(|s| Pixmap::from_vec(f.rgba, s)) {
-                    o.thumb_generation += 1;
-                    o.thumb = Some(Thumb { pixmap: pm, generation: o.thumb_generation });
+                let Some(pm) = size.and_then(|s| Pixmap::from_vec(f.rgba, s)) else { return };
+                o.thumb_generation += 1;
+                let entry = (f.time, Rc::new(pm), o.thumb_generation);
+                match f.kind {
+                    preview::Kind::Story => {
+                        let i = o.story.partition_point(|(t, _, _)| *t < entry.0);
+                        o.story.insert(i, entry);
+                    }
+                    preview::Kind::Live => o.live = Some(entry),
+                }
+                if o.hover_t.is_some() {
+                    o.pick_thumb();
                     o.redraw(false);
                 }
             });

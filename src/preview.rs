@@ -5,9 +5,14 @@
 //! toca al reproductor principal, así que la reproducción no se resiente.
 //!
 //! - Se arranca la primera vez que pasas el ratón por la barra, no al abrir.
-//! - Primero enseña el fotograma clave más cercano (instantáneo) y, si el
-//!   ratón se para, lo cambia por el fotograma exacto de ese instante.
-//! - Si llegan muchas peticiones seguidas solo atiende la última.
+//! - Al abrir un vídeo prepara en segundo plano una tira de miniaturas
+//!   repartidas por todo el vídeo (como el "storyboard" de YouTube): al
+//!   pasar el ratón se enseña al instante la más cercana, sin esperar a
+//!   decodificar nada, así que la vista previa va fluida.
+//! - Además pide el fotograma del punto exacto; si el ratón se para, lo
+//!   cambia por el fotograma exacto de ese instante.
+//! - Las peticiones del ratón tienen prioridad sobre la tira, y si llegan
+//!   muchas seguidas solo atiende la última.
 
 use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_void, CString};
@@ -20,13 +25,30 @@ use crate::mpv::{self, Mpv};
 
 /// Ancho de las miniaturas en píxeles reales (se escalan al pintarlas).
 const WIDTH: i32 = 384;
+/// Miniaturas de la tira (más pequeñas: son muchas y se ven un instante).
+const STORY_WIDTH: i32 = 256;
+/// Cuántas miniaturas tiene la tira como máximo (una cada 2 s en vídeos cortos).
+const STORY_MAX: usize = 160;
 /// Si en este tiempo no llega otra petición, se busca el fotograma exacto.
 const REFINE_AFTER: std::time::Duration = std::time::Duration::from_millis(60);
 
 /// Mensaje a la ventana de la barra: lparam = Box<Frame>.
 pub const WM_PREVIEW_FRAME: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 30;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// Pedida por el ratón.
+    Live,
+    /// De la tira precargada.
+    Story,
+}
+
 pub struct Frame {
+    pub kind: Kind,
+    /// Segundo real del fotograma.
+    pub time: f64,
+    /// Archivo al que pertenece (para descartar las de un vídeo anterior).
+    pub generation: u64,
     pub width: u32,
     pub height: u32,
     /// RGBA, alfa 255.
@@ -34,7 +56,7 @@ pub struct Frame {
 }
 
 enum Req {
-    Load(String),
+    Load(String, u64),
     At(f64),
 }
 
@@ -47,18 +69,48 @@ thread_local! {
     static PATH: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Ventana que recibe las miniaturas.
     static TARGET: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    /// Número de archivo abierto (cambia con cada vídeo).
+    static GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Número del archivo actual; las miniaturas con otro número son viejas.
+pub fn generation() -> u64 {
+    GENERATION.with(|g| g.get())
+}
+
+fn ensure_worker(w: &mut Option<Worker>) {
+    if w.is_none() {
+        let (tx, rx) = channel();
+        let target = TARGET.with(|t| t.get());
+        std::thread::Builder::new()
+            .name("vidnamic-preview".into())
+            .spawn(move || run(rx, target))
+            .ok();
+        *w = Some(Worker { tx });
+    }
 }
 
 pub fn set_target(hwnd: HWND) {
     TARGET.with(|t| t.set(hwnd as isize));
 }
 
-/// El reproductor principal ha abierto otro archivo.
-pub fn set_path(path: Option<String>) {
+/// El reproductor principal ha abierto otro archivo: se empieza a preparar
+/// su tira de miniaturas en segundo plano.
+pub fn set_path(path: Option<String>, enabled: bool) {
+    let g = GENERATION.with(|g| {
+        g.set(g.get() + 1);
+        g.get()
+    });
     PATH.with(|p| *p.borrow_mut() = path.clone());
+    let Some(p) = path else { return };
+    if !enabled {
+        return;
+    }
     WORKER.with(|w| {
-        if let (Some(w), Some(p)) = (w.borrow().as_ref(), path) {
-            let _ = w.tx.send(Req::Load(p));
+        let mut w = w.borrow_mut();
+        ensure_worker(&mut w);
+        if let Some(w) = w.as_ref() {
+            let _ = w.tx.send(Req::Load(p, g));
         }
     });
 }
@@ -69,14 +121,10 @@ pub fn request(t: f64) {
     WORKER.with(|w| {
         let mut w = w.borrow_mut();
         if w.is_none() {
-            let (tx, rx) = channel();
-            let target = TARGET.with(|t| t.get());
-            let _ = tx.send(Req::Load(path));
-            std::thread::Builder::new()
-                .name("vidnamic-preview".into())
-                .spawn(move || run(rx, target))
-                .ok();
-            *w = Some(Worker { tx });
+            ensure_worker(&mut w);
+            if let Some(w) = w.as_ref() {
+                let _ = w.tx.send(Req::Load(path, generation()));
+            }
         }
         if let Some(w) = w.as_ref() {
             let _ = w.tx.send(Req::At(t));
@@ -126,31 +174,59 @@ fn run(rx: Receiver<Req>, target: isize) {
         return;
     }
 
+    // Prioridad baja: la tira nunca debe quitarle CPU al vídeo.
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
+
     let mut loaded = false;
+    let mut gen = 0u64;
     let mut stash: Option<Req> = None;
+    // Tira pendiente: posiciones que faltan por preparar.
+    let mut story: Vec<f64> = Vec::new();
     loop {
+        // Siguiente petición: primero las del ratón; si no hay ninguna,
+        // seguir con la tira; si no queda tira, esperar.
         let first = match stash.take() {
-            Some(r) => r,
+            Some(r) => Some(r),
+            None if loaded && !story.is_empty() => match rx.try_recv() {
+                Ok(r) => Some(r),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+            },
             None => match rx.recv() {
-                Ok(r) => r,
+                Ok(r) => Some(r),
                 Err(_) => break,
             },
+        };
+        let Some(first) = first else {
+            // Una miniatura más de la tira.
+            let t = story.remove(0);
+            mpv.command(&["seek", &format!("{t:.3}"), "absolute+keyframes"]);
+            if wait_for(&mpv, mpv::EVENT_PLAYBACK_RESTART, 1.0) {
+                let pos = time_pos(&mpv).unwrap_or(t);
+                send(target, render(&mpv, ctx, STORY_WIDTH, Kind::Story, pos, gen));
+            }
+            continue;
         };
         // Quedarse con lo último: el último archivo y el último segundo pedidos.
         let mut load = None;
         let mut at = None;
         for req in std::iter::once(first).chain(rx.try_iter()) {
             match req {
-                Req::Load(p) => {
-                    load = Some(p);
+                Req::Load(p, g) => {
+                    load = Some((p, g));
                     at = None;
                 }
                 Req::At(t) => at = Some(t),
             }
         }
-        if let Some(p) = load {
+        if let Some((p, g)) = load {
+            gen = g;
             mpv.command(&["loadfile", &p]);
             loaded = wait_for(&mpv, mpv::EVENT_PLAYBACK_RESTART, 3.0);
+            story = if loaded { story_positions(&mpv) } else { Vec::new() };
         }
         let (Some(t), true) = (at, loaded) else { continue };
         // 1) Fotograma clave: respuesta inmediata mientras el ratón se mueve.
@@ -158,8 +234,8 @@ fn run(rx: Receiver<Req>, target: isize) {
         if !wait_for(&mpv, mpv::EVENT_PLAYBACK_RESTART, 1.0) {
             continue;
         }
-        send(target, render(&mpv, ctx));
-        let pos: f64 = mpv.get_property("time-pos").and_then(|p| p.parse().ok()).unwrap_or(-1.0);
+        let pos = time_pos(&mpv).unwrap_or(-1.0);
+        send(target, render(&mpv, ctx, WIDTH, Kind::Live, pos, gen));
         if (pos - t).abs() < 0.02 {
             continue; // ya es el fotograma exacto
         }
@@ -174,7 +250,7 @@ fn run(rx: Receiver<Req>, target: isize) {
         }
         mpv.command(&["seek", &format!("{t:.3}"), "absolute+exact"]);
         if wait_for(&mpv, mpv::EVENT_PLAYBACK_RESTART, 2.0) {
-            send(target, render(&mpv, ctx));
+            send(target, render(&mpv, ctx, WIDTH, Kind::Live, t, gen));
         }
     }
     unsafe { mpv::mpv_render_context_free(ctx) };
@@ -187,6 +263,34 @@ fn send(target: isize, frame: Option<Frame>) {
             drop(unsafe { Box::from_raw(ptr as *mut Frame) });
         }
     }
+}
+
+fn time_pos(mpv: &Mpv) -> Option<f64> {
+    mpv.get_property("time-pos")?.parse().ok()
+}
+
+/// Posiciones de la tira, repartidas por todo el vídeo. Se preparan en un
+/// orden que primero cubre el vídeo a grandes saltos y luego rellena, para
+/// que enseguida haya una miniatura razonable en cualquier punto.
+fn story_positions(mpv: &Mpv) -> Vec<f64> {
+    let dur: f64 = mpv.get_property("duration").and_then(|d| d.parse().ok()).unwrap_or(0.0);
+    if dur <= 0.0 {
+        return Vec::new();
+    }
+    let n = ((dur / 2.0) as usize).clamp(1, STORY_MAX);
+    let mut order: Vec<usize> = Vec::with_capacity(n);
+    let mut seen = vec![false; n];
+    let mut step = n.next_power_of_two();
+    while step >= 1 {
+        for i in (0..n).step_by(step) {
+            if !seen[i] {
+                seen[i] = true;
+                order.push(i);
+            }
+        }
+        step /= 2;
+    }
+    order.into_iter().map(|i| (i as f64 + 0.5) * dur / n as f64).collect()
 }
 
 /// Espera a un evento concreto (ignorando el resto) hasta `timeout` segundos.
@@ -205,13 +309,13 @@ fn wait_for(mpv: &Mpv, id: c_int, timeout: f64) -> bool {
     }
 }
 
-fn render(mpv: &Mpv, ctx: *mut mpv::mpv_render_context) -> Option<Frame> {
+fn render(mpv: &Mpv, ctx: *mut mpv::mpv_render_context, width: i32, kind: Kind, time: f64, generation: u64) -> Option<Frame> {
     let dw: f64 = mpv.get_property("dwidth")?.parse().ok()?;
     let dh: f64 = mpv.get_property("dheight")?.parse().ok()?;
     if dw <= 0.0 || dh <= 0.0 {
         return None;
     }
-    let w = WIDTH;
+    let w = width;
     let h = ((w as f64 * dh / dw).round() as i32).clamp(16, 400);
     // Esperar a que el fotograma esté listo para pintar.
     let start = std::time::Instant::now();
@@ -238,5 +342,5 @@ fn render(mpv: &Mpv, ctx: *mut mpv::mpv_render_context) -> Option<Frame> {
     for px in buf.chunks_exact_mut(4) {
         px[3] = 255;
     }
-    Some(Frame { width: w as u32, height: h as u32, rgba: buf })
+    Some(Frame { kind, time, generation, width: w as u32, height: h as u32, rgba: buf })
 }

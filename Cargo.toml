@@ -1,6 +1,6 @@
 [package]
 name = "vidnamic"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2021"
 description = "Reproductor de vídeo minimalista y ultrarrápido (Rust + libmpv)"
 license = "MIT"

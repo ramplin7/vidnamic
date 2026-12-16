@@ -421,7 +421,8 @@ fn handle_mpv_events(hwnd: HWND) {
             Event::PlaybackRestart => seek_done(),
             Event::PropertyString(name, value) if name == "path" => {
                 overlay::reset_preview();
-                crate::preview::set_path(value);
+                let thumbs = overlay::theme().is_some_and(|t| t.thumbnails);
+                crate::preview::set_path(value, thumbs);
             }
             Event::ClientMessage(args) => match args.first().map(String::as_str) {
                 Some("vidnamic-open") => open_dialog(hwnd),

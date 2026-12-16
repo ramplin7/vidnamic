@@ -28,6 +28,7 @@ Se instala una sola vez; los parches llegan desde la propia app. Unos segundos d
 
 - Al abrirlo sin vídeo: arrastra uno a la ventana, haz clic o pulsa `Ctrl+O`.
 - **Barra de controles propia**: play/pausa, fotograma anterior/siguiente, progreso con **miniatura del fotograma** al pasar o arrastrar, tiempo, volumen, subtítulos, menú y pantalla completa.
+- La vista previa es **fluida**: al abrir un vídeo se prepara en segundo plano una tira de miniaturas (como en YouTube), así que al pasar el ratón la imagen cambia al instante, y al parar se sustituye por el fotograma exacto.
 - Arrastrar la barra va al **fotograma exacto** (se puede cambiar a fotogramas clave en Ajustes para equipos lentos).
 - Clic en el vídeo pausa, doble clic pantalla completa, rueda volumen, **clic derecho abre el menú**.
 - La barra aparece al mover el ratón y se oculta (junto con el cursor) al dejarlo quieto o salir de la ventana; nunca con el ratón encima. Con *Al bajar el ratón* solo aparece en la franja de abajo y se queda mientras el ratón esté ahí.

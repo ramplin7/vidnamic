@@ -10,20 +10,29 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 
 use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Dwm::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::System::Threading::{CreateMutexW, OpenProcess, WaitForSingleObject};
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::mpv::{self, Event, Mpv};
+use crate::toast::{self, ACTION_UPDATE, WM_TOAST_ACTION};
+use crate::update;
 
 const CLASS_NAME: &str = "VidnamicWindow";
 const APP_NAME: &str = "Vidnamic";
 const WM_MPV_WAKEUP: u32 = WM_APP + 1;
+/// lparam: Box<String> con la etiqueta de la versión nueva.
+const WM_UPDATE_AVAILABLE: u32 = WM_APP + 2;
+/// lparam: Box<Result<PathBuf, String>> con el resultado de instalarla.
+const WM_UPDATE_DONE: u32 = WM_APP + 3;
+/// Retraso antes de consultar GitHub, para no competir con el primer fotograma.
+const UPDATE_CHECK_DELAY_MS: u64 = 3000;
 const COPYDATA_OPEN: usize = 0x5644_4E01; // "VDN" + 1
 
 struct State {
@@ -34,9 +43,11 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    /// Versión que ofrece el aviso de actualización.
+    static PENDING_UPDATE: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
-fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+pub(crate) fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(Some(0)).collect()
 }
 
@@ -45,10 +56,30 @@ fn error_box(msg: &str) {
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_ICONERROR) };
 }
 
-/// Primer argumento convertido en ruta absoluta (la segunda instancia puede
-/// tener otro directorio de trabajo).
-fn file_arg() -> Option<PathBuf> {
-    let arg = std::env::args_os().nth(1)?;
+/// Argumentos: `vidnamic [archivo]` o, tras actualizar,
+/// `vidnamic --after-update <pid> [archivo]`.
+/// Si viene `--after-update`, espera a que el proceso anterior termine (y
+/// guarde la posición) antes de seguir.
+fn parse_args() -> Option<PathBuf> {
+    let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--after-update") {
+        if let Some(pid) = args.get(1).and_then(|p| p.to_str()?.parse::<u32>().ok()) {
+            const SYNCHRONIZE: u32 = 0x0010_0000;
+            unsafe {
+                let h = OpenProcess(SYNCHRONIZE, 0, pid);
+                if !h.is_null() {
+                    WaitForSingleObject(h, 10_000);
+                    CloseHandle(h);
+                }
+            }
+        }
+        args.drain(..args.len().min(2));
+    }
+    file_arg(args.into_iter().next()?)
+}
+
+/// Ruta absoluta (la segunda instancia puede tener otro directorio de trabajo).
+fn file_arg(arg: OsString) -> Option<PathBuf> {
     let p = PathBuf::from(arg);
     // Las URL (http://, etc.) se pasan tal cual.
     if p.to_string_lossy().contains("://") {
@@ -60,7 +91,7 @@ fn file_arg() -> Option<PathBuf> {
 pub fn run() {
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 
-    let file = file_arg();
+    let file = parse_args();
 
     // Instancia única: si ya hay una ventana abierta, le pasamos el archivo y salimos.
     let mutex_name = wide("Local\\Vidnamic.Instance");
@@ -82,6 +113,7 @@ pub fn run() {
     if let Some(f) = &file {
         mpv.command_async(&["loadfile", &f.to_string_lossy()]);
     }
+    start_update_check(hwnd);
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
             mpv,
@@ -166,6 +198,9 @@ fn create_window() -> Option<HWND> {
         if hwnd.is_null() {
             return None;
         }
+        // Barra de título oscura, como RustyFiles y el resto de Windows 11 en modo oscuro.
+        let dark: i32 = 1;
+        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, &dark as *const _ as *const c_void, 4);
         ShowWindow(hwnd, SW_SHOWNORMAL);
         UpdateWindow(hwnd);
         Some(hwnd)
@@ -317,6 +352,51 @@ fn set_fullscreen(hwnd: HWND, on: bool) {
     }
 }
 
+fn start_update_check(hwnd: HWND) {
+    if std::env::var_os("VIDNAMIC_NO_UPDATE").is_some() {
+        return;
+    }
+    update::cleanup_old();
+    let hwnd = hwnd as isize; // HWND no es Send; se pasa como número.
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(UPDATE_CHECK_DELAY_MS));
+        if let Some(tag) = update::check() {
+            let ptr = Box::into_raw(Box::new(tag)) as LPARAM;
+            if unsafe { PostMessageW(hwnd as HWND, WM_UPDATE_AVAILABLE, 0, ptr) } == 0 {
+                drop(unsafe { Box::from_raw(ptr as *mut String) });
+            }
+        }
+    });
+}
+
+fn start_update_install(hwnd: HWND) {
+    let Some(tag) = PENDING_UPDATE.with(|p| p.borrow().clone()) else { return };
+    toast::show(hwnd, toast::State::Installing(tag.clone()));
+    let hwnd = hwnd as isize;
+    std::thread::spawn(move || {
+        let result: Box<Result<PathBuf, String>> = Box::new(update::apply(&tag));
+        let ptr = Box::into_raw(result) as LPARAM;
+        if unsafe { PostMessageW(hwnd as HWND, WM_UPDATE_DONE, 0, ptr) } == 0 {
+            drop(unsafe { Box::from_raw(ptr as *mut Result<PathBuf, String>) });
+        }
+    });
+}
+
+/// Abre la versión nueva en el mismo vídeo y cierra esta (mpv guarda la posición).
+fn relaunch(hwnd: HWND, new_exe: &std::path::Path) {
+    let mut path = None;
+    with_mpv(|m| path = m.get_property("path"));
+    let mut cmd = std::process::Command::new(new_exe);
+    cmd.arg("--after-update").arg(std::process::id().to_string());
+    if let Some(p) = path {
+        cmd.arg(p);
+    }
+    match cmd.spawn() {
+        Ok(_) => with_mpv(|m| m.command_async(&["quit"])),
+        Err(e) => toast::show(hwnd, toast::State::Failed(format!("no se pudo reabrir: {e}"))),
+    }
+}
+
 fn focus_video(hwnd: HWND) {
     unsafe {
         let child = GetWindow(hwnd, GW_CHILD);
@@ -331,6 +411,29 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_MPV_WAKEUP => {
             handle_mpv_events(hwnd);
             0
+        }
+        WM_UPDATE_AVAILABLE => {
+            let tag = *Box::from_raw(lparam as *mut String);
+            PENDING_UPDATE.with(|p| *p.borrow_mut() = Some(tag.clone()));
+            toast::show(hwnd, toast::State::Available(tag));
+            0
+        }
+        WM_TOAST_ACTION if wparam == ACTION_UPDATE => {
+            if !matches!(toast::current_state(), Some(toast::State::Installing(_))) {
+                start_update_install(hwnd);
+            }
+            0
+        }
+        WM_UPDATE_DONE => {
+            match *Box::from_raw(lparam as *mut Result<PathBuf, String>) {
+                Ok(exe) => relaunch(hwnd, &exe),
+                Err(e) => toast::show(hwnd, toast::State::Failed(e)),
+            }
+            0
+        }
+        WM_MOVE | WM_SIZE => {
+            toast::reposition();
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_COPYDATA => {
             let cds = &*(lparam as *const COPYDATASTRUCT);
@@ -369,6 +472,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_DESTROY => {
+            toast::hide();
             STATE.with(|s| s.borrow_mut().take()); // mpv_terminate_destroy
             PostQuitMessage(0);
             0

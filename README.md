@@ -10,6 +10,17 @@ Reproductor de vídeo minimalista para Windows pensado para una sola cosa: abrir
 - **Arranque sin rodeos:** no lee `mpv.conf`, no busca scripts y no sondea `yt-dlp` (lo que más frena el arranque de mpv).
 - **Instancia única:** abrir otro vídeo con doble clic lo manda a la ventana ya abierta en vez de lanzar otro proceso.
 
+## Descargar
+
+Última versión: [Releases](https://github.com/ramplin7/vidnamic/releases/latest) → `Vidnamic-windows-x64.zip`. Descomprímelo en una carpeta (por ejemplo `%LOCALAPPDATA%\Vidnamic`) y abre `vidnamic.exe`; no necesita instalación ni permisos de administrador.
+
+## Actualizaciones
+
+Unos segundos después de abrir, Vidnamic consulta en segundo plano la última release de GitHub. Si hay una versión nueva aparece un aviso en la esquina del vídeo con **Actualizar** y **Más tarde**. Al actualizar descarga el .zip, sustituye los archivos y se reabre en el mismo punto del vídeo.
+
+- Para publicar una versión: sube `version` en `Cargo.toml`, haz commit y crea la etiqueta `vX.Y.Z` (`git tag v0.2.0 && git push --tags`). El workflow compila y publica la release.
+- Para desactivar la comprobación: variable de entorno `VIDNAMIC_NO_UPDATE=1`.
+
 ## Uso
 
 - Doble clic en un vídeo (con Vidnamic asociado), arrastrar a la ventana, o `vidnamic.exe ruta\al\video.mp4`.
@@ -28,6 +39,7 @@ El workflow de GitHub Actions (`.github/workflows/build.yml`) hace estos pasos y
 ## Hoja de ruta
 
 1. ✅ Esqueleto: ventana Win32 + libmpv, aceleración por hardware, instancia única, arrastrar y soltar, pantalla completa, recordar posición.
+1. ✅ Releases en GitHub y aviso de actualización dentro del reproductor.
 2. Asociación de archivos e instalador por usuario (sin admin).
 3. Benchmarks automáticos frente a VLC, mpv, MPC-HC y el reproductor de Windows.
 4. Modo residente opcional en la bandeja para apertura en frío ≈ 0.

@@ -11,6 +11,10 @@
 #[cfg(windows)]
 mod mpv;
 #[cfg(windows)]
+mod toast;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod update;
+#[cfg(windows)]
 mod win;
 
 #[cfg(windows)]

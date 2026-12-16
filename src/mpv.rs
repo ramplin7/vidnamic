@@ -47,6 +47,8 @@ extern "C" {
     fn mpv_observe_property(ctx: *mut mpv_handle, reply_userdata: u64, name: *const c_char, format: c_int) -> c_int;
     fn mpv_set_wakeup_callback(ctx: *mut mpv_handle, cb: Option<extern "C" fn(*mut c_void)>, d: *mut c_void);
     fn mpv_error_string(error: c_int) -> *const c_char;
+    fn mpv_get_property_string(ctx: *mut mpv_handle, name: *const c_char) -> *mut c_char;
+    fn mpv_free(data: *mut c_void);
 }
 
 /// Envoltorio fino y seguro sobre un `mpv_handle`.
@@ -95,6 +97,17 @@ impl Mpv {
     pub fn set_property(&self, name: &str, value: &str) {
         let (n, v) = (cstr(name), cstr(value));
         unsafe { mpv_set_property_string(self.ctx, n.as_ptr(), v.as_ptr()) };
+    }
+
+    pub fn get_property(&self, name: &str) -> Option<String> {
+        let n = cstr(name);
+        let p = unsafe { mpv_get_property_string(self.ctx, n.as_ptr()) };
+        if p.is_null() {
+            return None;
+        }
+        let v = unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
+        unsafe { mpv_free(p as *mut c_void) };
+        Some(v)
     }
 
     pub fn initialize(&self) -> Result<(), String> {

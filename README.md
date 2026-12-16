@@ -26,9 +26,41 @@ Unos segundos después de abrir, Vidnamic consulta en segundo plano la última r
 
 ## Uso
 
-- Doble clic en un vídeo (con Vidnamic asociado), arrastrar a la ventana, o `vidnamic.exe ruta\al\video.mp4`.
-- Atajos de mpv: `Espacio` pausa, `←/→` 5 s, `↑/↓` 1 min, `F` o doble clic pantalla completa, `Esc` salir de pantalla completa, `9/0` volumen, `[ ]` velocidad, `J` subtítulos, `#` pista de audio, `Q` salir guardando la posición.
-- Recuerda dónde te quedaste en cada vídeo (`%APPDATA%\Vidnamic\watch_later`).
+- Al abrirlo sin vídeo: arrastra uno a la ventana, haz clic o pulsa `Ctrl+O`.
+- **Barra de controles propia** (play/pausa, progreso con vista previa del tiempo, tiempo, volumen, subtítulos, menú, pantalla completa). Aparece al mover el ratón y se oculta sola con una animación suave; se queda visible en pausa.
+- Clic en el vídeo pausa, doble clic pantalla completa, rueda del ratón volumen, **clic derecho abre el menú** (estilo, color, velocidad, pistas, ajustes).
+- Atajos de mpv: `Espacio` pausa, `←/→` 5 s, `↑/↓` 1 min, `F` pantalla completa, `Esc` salir de pantalla completa, `9/0` volumen, `[ ]` velocidad, `J` subtítulos, `#` pista de audio, `Q` salir guardando la posición.
+- Recuerda dónde te quedaste en cada vídeo.
+
+## Personalización
+
+![Temas de la barra](docs/temas.png)
+
+Desde el menú del clic derecho: **Estilo** (Fluent, Minimal, Cine, OLED, Neón), **Color** de acento, tiempo restante y fluidez alta. Para todo lo demás, *Editar configuración…* abre `%APPDATA%\Vidnamic\config.ini`; al guardarlo se aplica al momento:
+
+```ini
+tema = fluent            ; fluent, minimal, cine, oled, neon
+estilo = flotante        ; flotante, barra, minimal
+acento = #60CDFF
+fondo = #202020
+texto = #FFFFFF
+opacidad_fondo = 0.86
+radio = 14               ; esquinas
+grosor_progreso = 4
+animacion_ms = 180       ; 0 = sin animaciones
+ocultar_tras_ms = 1500
+visible_en_pausa = si
+tiempo_restante = no
+fluidez = normal         ; normal o alta (interpola fotogramas)
+```
+
+## Rendimiento
+
+- El vídeo va por la vía más rápida (decodificación por hardware y D3D11 en su propia ventana). La barra es una ventana aparte que Windows compone encima, así que dibujarla nunca frena el vídeo.
+- La barra solo se redibuja cuando cambia algo visible (un segundo del contador, un píxel de la barra de progreso, el ratón encima de un botón), no en cada fotograma.
+- Aparecer y ocultar solo cambian la opacidad y la posición de la ventana, sin volver a pintar.
+- La fuente se carga en segundo plano; la ventana aparece antes de tocar el disco.
+- `video-sync=display-resample` sincroniza el vídeo con el refresco de la pantalla para que no dé tirones.
 
 ## Compilar
 
@@ -42,8 +74,9 @@ El workflow de GitHub Actions (`.github/workflows/build.yml`) hace estos pasos y
 ## Hoja de ruta
 
 1. ✅ Esqueleto: ventana Win32 + libmpv, aceleración por hardware, instancia única, arrastrar y soltar, pantalla completa, recordar posición.
-1. ✅ Releases en GitHub y aviso de actualización dentro del reproductor.
-2. ✅ Instalador por usuario (sin admin) y registro como reproductor predeterminado.
-3. Benchmarks automáticos frente a VLC, mpv, MPC-HC y el reproductor de Windows.
-4. Modo residente opcional en la bandeja para apertura en frío ≈ 0.
-5. Lista de la carpeta, miniaturas en la barra (en proceso aparte), capturas.
+2. ✅ Releases en GitHub y aviso de actualización dentro del reproductor.
+3. ✅ Instalador por usuario (sin admin) y registro como reproductor predeterminado.
+4. ✅ Barra de controles propia, temas y personalización.
+5. Benchmarks automáticos frente a VLC, mpv, MPC-HC y el reproductor de Windows.
+6. Modo residente opcional en la bandeja para apertura en frío ≈ 0.
+7. Lista de la carpeta, miniaturas en la barra (en proceso aparte), capturas.

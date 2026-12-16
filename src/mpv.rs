@@ -34,6 +34,7 @@ pub const FORMAT_NONE: c_int = 0;
 pub const FORMAT_STRING: c_int = 1;
 pub const FORMAT_FLAG: c_int = 3;
 pub const FORMAT_INT64: c_int = 4;
+pub const FORMAT_DOUBLE: c_int = 5;
 
 pub const EVENT_NONE: c_int = 0;
 pub const EVENT_SHUTDOWN: c_int = 1;
@@ -67,6 +68,8 @@ pub enum Event {
     Shutdown,
     PropertyString(String, Option<String>),
     PropertyFlag(String, bool),
+    /// `None` si la propiedad no está disponible (p. ej. sin vídeo).
+    PropertyDouble(String, Option<f64>),
     /// `script-message ...` (lo usan nuestros atajos de teclado y ratón).
     ClientMessage(Vec<String>),
     Other,
@@ -169,6 +172,8 @@ impl Mpv {
                         Event::PropertyString(name, v)
                     }
                     FORMAT_FLAG => Event::PropertyFlag(name, unsafe { *(p.data as *const c_int) } != 0),
+                    FORMAT_DOUBLE => Event::PropertyDouble(name, Some(unsafe { *(p.data as *const f64) })),
+                    FORMAT_NONE => Event::PropertyDouble(name, None),
                     _ => Event::PropertyString(name, None),
                 })
             }

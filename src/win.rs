@@ -21,6 +21,8 @@ use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::mpv::{self, Event, Mpv};
+use crate::overlay::{self, WM_OVERLAY_ACTION};
+use crate::theme::{Color, Theme};
 use crate::toast::{self, ACTION_UPDATE, WM_TOAST_ACTION};
 use crate::update;
 
@@ -31,6 +33,7 @@ const WM_MPV_WAKEUP: u32 = WM_APP + 1;
 const WM_UPDATE_AVAILABLE: u32 = WM_APP + 2;
 /// lparam: Box<Result<update::Ready, String>> con el resultado de prepararla.
 const WM_UPDATE_DONE: u32 = WM_APP + 3;
+const TIMER_CONFIG: usize = 1;
 /// Retraso antes de consultar GitHub, para no competir con el primer fotograma.
 const UPDATE_CHECK_DELAY_MS: u64 = 3000;
 const COPYDATA_OPEN: usize = 0x5644_4E01; // "VDN" + 1
@@ -43,6 +46,10 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    /// Última modificación conocida de config.ini (para recargarlo al guardar).
+    static CONFIG_MTIME: std::cell::Cell<Option<std::time::SystemTime>> = const { std::cell::Cell::new(None) };
+    static SPEED: std::cell::Cell<f64> = const { std::cell::Cell::new(1.0) };
+    static LAST_TIME: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
     /// No hay vídeo cargado.
     static IDLE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     /// Versión que ofrece el aviso de actualización.
@@ -108,7 +115,11 @@ pub fn run() {
     };
 
     // La ventana ya es visible: a partir de aquí todo lo lento ocurre en los hilos de mpv.
-    let mpv = match init_mpv(hwnd) {
+    let theme = load_config();
+    crate::menu::enable_dark_menus();
+    overlay::create(hwnd, theme.clone());
+    unsafe { SetTimer(hwnd, TIMER_CONFIG, 1000, None) };
+    let mpv = match init_mpv(hwnd, &theme) {
         Ok(m) => m,
         Err(e) => return error_box(&format!("No se pudo iniciar libmpv:\n{e}")),
     };
@@ -209,7 +220,7 @@ fn create_window() -> Option<HWND> {
     }
 }
 
-fn init_mpv(hwnd: HWND) -> Result<Mpv, String> {
+fn init_mpv(hwnd: HWND, theme: &Theme) -> Result<Mpv, String> {
     let mpv = Mpv::create().ok_or("mpv_create devolvió NULL")?;
     mpv.set_option_i64("wid", hwnd as i64)?;
 
@@ -224,19 +235,17 @@ fn init_mpv(hwnd: HWND) -> Result<Mpv, String> {
     mpv.set_option("gpu-api", "d3d11")?;
     mpv.set_option("hwdec", "auto-safe")?;
 
-    // Interfaz: barra de controles inferior (play/pausa, barra de progreso,
-    // tiempo, volumen, subtítulos, pantalla completa) que aparece al mover
-    // el ratón, y atajos estándar de mpv.
-    mpv.set_option("osc", "yes")?;
-    mpv.set_option(
-        "script-opts",
-        "osc-layout=bottombar,osc-seekbarstyle=bar,osc-hidetimeout=1500,osc-fadeduration=150,\
-         osc-deadzonesize=0,osc-minmousemove=1,osc-idlescreen=no,osc-windowcontrols=no,\
-         osc-boxalpha=60,osc-timetotal=yes",
-    )?;
+    // Fluidez: sincronizar el vídeo con el refresco de la pantalla.
+    for (k, v) in smoothness_options(theme) {
+        mpv.set_option(k, v)?;
+    }
+
+    // Interfaz: la barra de controles la dibuja Vidnamic (overlay.rs); de mpv
+    // solo usamos los mensajes en pantalla y los atajos de teclado.
+    mpv.set_option("osc", "no")?;
+    mpv.set_option("osd-bar", "no")?;
     mpv.set_option("osd-font", "Segoe UI")?;
     mpv.set_option("osd-font-size", "30")?;
-    mpv.set_option("osd-bar", "yes")?;
     mpv.set_option("input-default-bindings", "yes")?;
     mpv.set_option("input-vo-keyboard", "yes")?;
     mpv.set_option("cursor-autohide", "1000")?;
@@ -260,9 +269,18 @@ fn init_mpv(hwnd: HWND) -> Result<Mpv, String> {
     mpv.observe("media-title", mpv::FORMAT_STRING);
     mpv.observe("fullscreen", mpv::FORMAT_FLAG);
     mpv.observe("idle-active", mpv::FORMAT_FLAG);
+    for p in ["time-pos", "duration", "volume", "demuxer-cache-time", "speed"] {
+        mpv.observe(p, mpv::FORMAT_DOUBLE);
+    }
+    mpv.observe("pause", mpv::FORMAT_FLAG);
+    mpv.observe("mute", mpv::FORMAT_FLAG);
+    mpv.observe("sid", mpv::FORMAT_STRING);
     // Atajos propios: Ctrl+O abre un vídeo; clic pausa (o abre si no hay vídeo).
     mpv.command(&["keybind", "ctrl+o", "script-message vidnamic-open"]);
     mpv.command(&["keybind", "MBTN_LEFT", "script-message vidnamic-click"]);
+    mpv.command(&["keybind", "MBTN_RIGHT", "script-message vidnamic-menu"]);
+    mpv.command(&["keybind", "WHEEL_UP", "add volume 5"]);
+    mpv.command(&["keybind", "WHEEL_DOWN", "add volume -5"]);
     mpv.set_wakeup_callback(on_mpv_wakeup, hwnd);
     Ok(mpv)
 }
@@ -308,13 +326,48 @@ fn handle_mpv_events(hwnd: HWND) {
                 let w = wide(title);
                 unsafe { SetWindowTextW(hwnd, w.as_ptr()) };
             }
-            Event::PropertyFlag(name, on) if name == "fullscreen" => set_fullscreen(hwnd, on),
+            Event::PropertyFlag(name, on) if name == "fullscreen" => {
+                set_fullscreen(hwnd, on);
+                overlay::update_state(|s| s.fullscreen = on);
+            }
             Event::PropertyFlag(name, idle) if name == "idle-active" => {
                 IDLE.with(|i| i.set(idle));
                 show_idle_hint(idle);
+                overlay::set_idle(idle);
+            }
+            Event::PropertyFlag(name, paused) if name == "pause" => {
+                overlay::update_state(|s| s.paused = paused);
+                overlay::poke();
+            }
+            Event::PropertyFlag(name, muted) if name == "mute" => {
+                overlay::update_state(|s| s.muted = muted);
+            }
+            Event::PropertyString(name, value) if name == "sid" => {
+                let on = value.is_some_and(|v| v != "no" && v != "false");
+                overlay::update_state(|s| s.subtitles_on = on);
+            }
+            Event::PropertyDouble(name, value) => {
+                let v = value.unwrap_or(0.0);
+                match name.as_str() {
+                    "time-pos" => {
+                        // Un salto (teclado, doble clic…) enseña la barra un momento.
+                        if (v - LAST_TIME.with(|t| t.replace(v))).abs() > 2.0 {
+                            overlay::poke();
+                        }
+                        overlay::update_state(|s| s.time = v);
+                    }
+                    "duration" => overlay::update_state(|s| s.duration = v),
+                    "demuxer-cache-time" => overlay::update_state(|s| s.buffered = v),
+                    "volume" => {
+                        overlay::update_state(|s| s.volume = v);
+                    }
+                    "speed" => SPEED.with(|s| s.set(if v > 0.0 { v } else { 1.0 })),
+                    _ => {}
+                }
             }
             Event::ClientMessage(args) => match args.first().map(String::as_str) {
                 Some("vidnamic-open") => open_dialog(hwnd),
+                Some("vidnamic-menu") => show_menu(hwnd),
                 Some("vidnamic-click") => {
                     if IDLE.with(|i| i.get()) {
                         open_dialog(hwnd);
@@ -381,6 +434,118 @@ fn set_fullscreen(hwnd: HWND, on: bool) {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
             );
         }
+    }
+}
+
+fn config_path() -> PathBuf {
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    base.join(APP_NAME).join("config.ini")
+}
+
+fn config_mtime() -> Option<std::time::SystemTime> {
+    std::fs::metadata(config_path()).and_then(|m| m.modified()).ok()
+}
+
+fn load_config() -> Theme {
+    let t = Theme::load(&config_path());
+    CONFIG_MTIME.with(|c| c.set(config_mtime()));
+    t
+}
+
+fn smoothness_options(theme: &Theme) -> [(&'static str, &'static str); 3] {
+    let high = theme.smoothness == "alta";
+    [
+        ("video-sync", "display-resample"),
+        ("interpolation", if high { "yes" } else { "no" }),
+        ("tscale", "oversample"),
+    ]
+}
+
+/// Aplica un tema: barra, fluidez y, si `save`, lo guarda en config.ini.
+fn apply_theme(theme: Theme, save: bool) {
+    if save {
+        let _ = theme.save(&config_path());
+        CONFIG_MTIME.with(|c| c.set(config_mtime()));
+    }
+    with_mpv(|m| {
+        for (k, v) in smoothness_options(&theme) {
+            m.set_property(k, v);
+        }
+    });
+    overlay::set_theme(theme);
+}
+
+/// Cada segundo: si config.ini ha cambiado en disco, recargarlo.
+fn check_config() {
+    let now = config_mtime();
+    if now.is_some() && now != CONFIG_MTIME.with(|c| c.get()) {
+        apply_theme(load_config(), false);
+        with_mpv(|m| m.command(&["show-text", "Configuración aplicada", "1200"]));
+    }
+}
+
+fn show_menu(hwnd: HWND) {
+    use crate::menu::{self, Choice};
+    let Some(mut theme) = overlay::theme() else { return };
+    let cur = menu::Current {
+        preset: &theme.preset.clone(),
+        accent: theme.accent.to_hex(),
+        speed: SPEED.with(|s| s.get()),
+        show_remaining: theme.show_remaining,
+        smooth: theme.smoothness == "alta",
+    };
+    let Some(choice) = menu::show(hwnd, &cur) else { return };
+    match choice {
+        Choice::Open => open_dialog(hwnd),
+        Choice::Preset(p) => apply_theme(Theme::preset(p), true),
+        Choice::Accent(hex) => {
+            theme.accent = Color::parse(hex).unwrap_or(theme.accent);
+            apply_theme(theme, true);
+        }
+        Choice::Speed(s) => with_mpv(|m| m.set_property("speed", &s.to_string())),
+        Choice::NextSubtitle => with_mpv(|m| m.command(&["cycle", "sub"])),
+        Choice::SubtitlesOff => with_mpv(|m| m.set_property("sid", "no")),
+        Choice::NextAudio => with_mpv(|m| m.command(&["cycle", "audio"])),
+        Choice::ToggleRemaining => {
+            theme.show_remaining = !theme.show_remaining;
+            apply_theme(theme, true);
+        }
+        Choice::ToggleSmooth => {
+            theme.smoothness = if theme.smoothness == "alta" { "normal".into() } else { "alta".into() };
+            let msg = if theme.smoothness == "alta" { "Fluidez alta" } else { "Fluidez normal" };
+            apply_theme(theme, true);
+            with_mpv(|m| m.command(&["show-text", msg, "1200"]));
+        }
+        Choice::EditConfig => {
+            let path = wide(config_path());
+            let verb = wide("open");
+            unsafe {
+                ShellExecuteW(hwnd, verb.as_ptr(), path.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL)
+            };
+        }
+        Choice::About => with_mpv(|m| {
+            m.command(&["show-text", &format!("Vidnamic v{}", crate::update::CURRENT), "2000"])
+        }),
+    }
+}
+
+fn overlay_action(hwnd: HWND, action: usize, value: isize) {
+    use crate::overlay::*;
+    let secs = |ms: isize| format!("{:.3}", ms as f64 / 1000.0);
+    match action {
+        ACT_TOGGLE_PAUSE => with_mpv(|m| m.command(&["cycle", "pause"])),
+        ACT_SEEK_FAST => with_mpv(|m| m.command_async(&["seek", &secs(value), "absolute+keyframes"])),
+        ACT_SEEK_EXACT => with_mpv(|m| m.command_async(&["seek", &secs(value), "absolute+exact"])),
+        ACT_VOLUME => with_mpv(|m| {
+            m.set_property("mute", "no");
+            m.set_property("volume", &value.to_string());
+        }),
+        ACT_VOLUME_STEP => with_mpv(|m| m.command(&["add", "volume", &value.to_string()])),
+        ACT_TOGGLE_MUTE => with_mpv(|m| m.command(&["cycle", "mute"])),
+        ACT_CYCLE_SUB => with_mpv(|m| m.command(&["cycle", "sub"])),
+        ACT_FULLSCREEN => with_mpv(|m| m.command(&["cycle", "fullscreen"])),
+        ACT_MENU => show_menu(hwnd),
+        _ => {}
     }
 }
 
@@ -515,8 +680,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             0
         }
+        WM_OVERLAY_ACTION => {
+            overlay_action(hwnd, wparam, lparam);
+            0
+        }
+        WM_TIMER if wparam == TIMER_CONFIG => {
+            check_config();
+            0
+        }
         WM_MOVE | WM_SIZE => {
             toast::reposition();
+            overlay::reposition();
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_COPYDATA => {
@@ -557,6 +731,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_DESTROY => {
             toast::hide();
+            overlay::destroy();
             STATE.with(|s| s.borrow_mut().take()); // mpv_terminate_destroy
             PostQuitMessage(0);
             0

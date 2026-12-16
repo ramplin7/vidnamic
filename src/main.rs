@@ -11,7 +11,15 @@
 #[cfg(windows)]
 mod mpv;
 #[cfg(windows)]
+mod menu;
+#[cfg(windows)]
+mod overlay;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod theme;
+#[cfg(windows)]
 mod toast;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod ui;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod update;
 #[cfg(windows)]

@@ -1,10 +1,14 @@
 [package]
 name = "vidnamic"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 description = "Reproductor de vídeo minimalista y ultrarrápido (Rust + libmpv)"
 license = "MIT"
 publish = false
+
+[dependencies]
+ab_glyph = "0.2"
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd", "png-format"] }
 
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.59"

@@ -18,6 +18,12 @@ pub struct mpv_event {
 }
 
 #[repr(C)]
+pub struct mpv_event_client_message {
+    pub num_args: c_int,
+    pub args: *const *const c_char,
+}
+
+#[repr(C)]
 pub struct mpv_event_property {
     pub name: *const c_char,
     pub format: c_int,
@@ -31,6 +37,7 @@ pub const FORMAT_INT64: c_int = 4;
 
 pub const EVENT_NONE: c_int = 0;
 pub const EVENT_SHUTDOWN: c_int = 1;
+pub const EVENT_CLIENT_MESSAGE: c_int = 16;
 pub const EVENT_PROPERTY_CHANGE: c_int = 22;
 
 #[link(name = "mpv")]
@@ -60,6 +67,8 @@ pub enum Event {
     Shutdown,
     PropertyString(String, Option<String>),
     PropertyFlag(String, bool),
+    /// `script-message ...` (lo usan nuestros atajos de teclado y ratón).
+    ClientMessage(Vec<String>),
     Other,
 }
 
@@ -117,6 +126,14 @@ impl Mpv {
         }
     }
 
+    /// Comando síncrono, para órdenes instantáneas (atajos, OSD).
+    pub fn command(&self, args: &[&str]) {
+        let owned: Vec<CString> = args.iter().map(|a| cstr(a)).collect();
+        let mut ptrs: Vec<*const c_char> = owned.iter().map(|c| c.as_ptr()).collect();
+        ptrs.push(std::ptr::null());
+        unsafe { mpv_command(self.ctx, ptrs.as_mut_ptr()) };
+    }
+
     /// Comando asíncrono: nunca bloquea el hilo de la UI.
     pub fn command_async(&self, args: &[&str]) {
         let owned: Vec<CString> = args.iter().map(|a| cstr(a)).collect();
@@ -154,6 +171,13 @@ impl Mpv {
                     FORMAT_FLAG => Event::PropertyFlag(name, unsafe { *(p.data as *const c_int) } != 0),
                     _ => Event::PropertyString(name, None),
                 })
+            }
+            EVENT_CLIENT_MESSAGE => {
+                let m = unsafe { &*(ev.data as *const mpv_event_client_message) };
+                let args = (0..m.num_args.max(0) as usize)
+                    .map(|i| unsafe { CStr::from_ptr(*m.args.add(i)) }.to_string_lossy().into_owned())
+                    .collect();
+                Some(Event::ClientMessage(args))
             }
             _ => Some(Event::Other),
         }

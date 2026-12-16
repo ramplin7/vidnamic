@@ -43,6 +43,8 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    /// No hay vídeo cargado.
+    static IDLE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     /// Versión que ofrece el aviso de actualización.
     static PENDING_UPDATE: RefCell<Option<String>> = const { RefCell::new(None) };
 }
@@ -211,10 +213,10 @@ fn init_mpv(hwnd: HWND) -> Result<Mpv, String> {
     let mpv = Mpv::create().ok_or("mpv_create devolvió NULL")?;
     mpv.set_option_i64("wid", hwnd as i64)?;
 
-    // Arranque rápido: no leer mpv.conf del usuario, no buscar scripts,
-    // no sondear youtube-dl/yt-dlp (lo más lento del arranque de mpv).
+    // Arranque rápido: no leer mpv.conf del usuario y no sondear
+    // youtube-dl/yt-dlp (lo más lento del arranque de mpv). Los scripts
+    // integrados (la barra de controles) sí se cargan.
     mpv.set_option("config", "no")?;
-    mpv.set_option("load-scripts", "no")?;
     mpv.set_option("ytdl", "no")?;
 
     // Vídeo en la GPU.
@@ -222,8 +224,19 @@ fn init_mpv(hwnd: HWND) -> Result<Mpv, String> {
     mpv.set_option("gpu-api", "d3d11")?;
     mpv.set_option("hwdec", "auto-safe")?;
 
-    // Interfaz: controles en pantalla y atajos estándar de mpv.
+    // Interfaz: barra de controles inferior (play/pausa, barra de progreso,
+    // tiempo, volumen, subtítulos, pantalla completa) que aparece al mover
+    // el ratón, y atajos estándar de mpv.
     mpv.set_option("osc", "yes")?;
+    mpv.set_option(
+        "script-opts",
+        "osc-layout=bottombar,osc-seekbarstyle=bar,osc-hidetimeout=1500,osc-fadeduration=150,\
+         osc-deadzonesize=0,osc-minmousemove=1,osc-idlescreen=no,osc-windowcontrols=no,\
+         osc-boxalpha=60,osc-timetotal=yes",
+    )?;
+    mpv.set_option("osd-font", "Segoe UI")?;
+    mpv.set_option("osd-font-size", "30")?;
+    mpv.set_option("osd-bar", "yes")?;
     mpv.set_option("input-default-bindings", "yes")?;
     mpv.set_option("input-vo-keyboard", "yes")?;
     mpv.set_option("cursor-autohide", "1000")?;
@@ -246,6 +259,10 @@ fn init_mpv(hwnd: HWND) -> Result<Mpv, String> {
     mpv.initialize()?;
     mpv.observe("media-title", mpv::FORMAT_STRING);
     mpv.observe("fullscreen", mpv::FORMAT_FLAG);
+    mpv.observe("idle-active", mpv::FORMAT_FLAG);
+    // Atajos propios: Ctrl+O abre un vídeo; clic pausa (o abre si no hay vídeo).
+    mpv.command(&["keybind", "ctrl+o", "script-message vidnamic-open"]);
+    mpv.command(&["keybind", "MBTN_LEFT", "script-message vidnamic-click"]);
     mpv.set_wakeup_callback(on_mpv_wakeup, hwnd);
     Ok(mpv)
 }
@@ -292,6 +309,21 @@ fn handle_mpv_events(hwnd: HWND) {
                 unsafe { SetWindowTextW(hwnd, w.as_ptr()) };
             }
             Event::PropertyFlag(name, on) if name == "fullscreen" => set_fullscreen(hwnd, on),
+            Event::PropertyFlag(name, idle) if name == "idle-active" => {
+                IDLE.with(|i| i.set(idle));
+                show_idle_hint(idle);
+            }
+            Event::ClientMessage(args) => match args.first().map(String::as_str) {
+                Some("vidnamic-open") => open_dialog(hwnd),
+                Some("vidnamic-click") => {
+                    if IDLE.with(|i| i.get()) {
+                        open_dialog(hwnd);
+                    } else {
+                        with_mpv(|m| m.command(&["cycle", "pause"]));
+                    }
+                }
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -349,6 +381,43 @@ fn set_fullscreen(hwnd: HWND, on: bool) {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
             );
         }
+    }
+}
+
+/// Pantalla de inicio cuando no hay vídeo.
+fn show_idle_hint(idle: bool) {
+    with_mpv(|m| {
+        if idle {
+            m.command(&[
+                "show-text",
+                "Vidnamic\n\nArrastra un vídeo aquí, haz clic o pulsa Ctrl+O para abrir",
+                "2147483647",
+            ]);
+        } else {
+            m.command(&["show-text", "", "1"]);
+        }
+    });
+}
+
+/// Diálogo "Abrir" de Windows.
+fn open_dialog(hwnd: HWND) {
+    use windows_sys::Win32::UI::Controls::Dialogs::*;
+    let filter: Vec<u16> = "Vídeos\0*.mp4;*.m4v;*.mkv;*.webm;*.avi;*.mov;*.wmv;*.flv;*.mpg;*.mpeg;*.m2v;*.ts;*.m2ts;*.mts;*.3gp;*.3g2;*.ogv;*.vob;*.divx;*.asf;*.rm;*.rmvb;*.f4v;*.hevc\0Todos los archivos\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let mut buf = vec![0u16; 32768];
+    let title = wide("Abrir vídeo");
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = hwnd;
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.lpstrFile = buf.as_mut_ptr();
+    ofn.nMaxFile = buf.len() as u32;
+    ofn.lpstrTitle = title.as_ptr();
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER;
+    if unsafe { GetOpenFileNameW(&mut ofn) } != 0 {
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        open_path(&OsString::from_wide(&buf[..len]));
     }
 }
 

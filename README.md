@@ -18,7 +18,7 @@ Reproductor de vídeo minimalista para Windows pensado para una sola cosa: abrir
 
 Unos segundos después de abrir, Vidnamic consulta en segundo plano la última release de GitHub. Si hay una versión nueva aparece un aviso en la esquina del vídeo con **Actualizar** y **Más tarde**. Al actualizar descarga el .zip, sustituye los archivos y se reabre en el mismo punto del vídeo.
 
-- Para publicar una versión: sube `version` en `Cargo.toml`, haz commit y crea la etiqueta `vX.Y.Z` (`git tag v0.2.0 && git push --tags`). El workflow compila y publica la release.
+- Para publicar una versión: sube `version` en `Cargo.toml`, haz commit y en [Actions → build → Run workflow](https://github.com/ramplin7/vidnamic/actions/workflows/build.yml) pulsa **Run workflow** (o sube una etiqueta `vX.Y.Z`). El workflow compila y publica la release.
 - Para desactivar la comprobación: variable de entorno `VIDNAMIC_NO_UPDATE=1`.
 
 ## Uso

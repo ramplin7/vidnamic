@@ -9,6 +9,7 @@ use crate::theme::{ACCENTS, PRESETS};
 use crate::win::wide;
 
 pub enum Choice {
+    Settings,
     Open,
     Preset(&'static str),
     Accent(&'static str),
@@ -72,19 +73,12 @@ pub fn show(owner: HWND, cur: &Current) -> Option<Choice> {
         };
 
         add(root, 1, "Abrir vídeo…\tCtrl+O", false);
+        add(root, 2, "Ajustes…\tCtrl+,", false);
         sep(root);
 
         let styles = CreatePopupMenu();
         for (i, p) in PRESETS.iter().enumerate() {
-            let label = match *p {
-                "fluent" => "Fluent (flotante)",
-                "minimal" => "Minimal",
-                "cine" => "Cine",
-                "oled" => "OLED (negro puro)",
-                "neon" => "Neón",
-                other => other,
-            };
-            add(styles, 100 + i, label, cur.preset == *p);
+            add(styles, 100 + i, crate::theme::preset_label(p), cur.preset == *p);
         }
         sub(root, styles, "Estilo");
 
@@ -102,9 +96,9 @@ pub fn show(owner: HWND, cur: &Current) -> Option<Choice> {
         sub(root, speeds, "Velocidad");
 
         let tracks = CreatePopupMenu();
-        add(tracks, 400, "Siguiente subtítulo\tJ", false);
+        add(tracks, 400, "Siguiente subtítulo\tC", false);
         add(tracks, 401, "Quitar subtítulos", false);
-        add(tracks, 402, "Siguiente pista de audio\t#", false);
+        add(tracks, 402, "Siguiente pista de audio\tA", false);
         sub(root, tracks, "Pistas");
 
         sep(root);
@@ -123,6 +117,7 @@ pub fn show(owner: HWND, cur: &Current) -> Option<Choice> {
         let id = id as usize;
         Some(match id {
             1 => Choice::Open,
+            2 => Choice::Settings,
             100..=199 => Choice::Preset(PRESETS.get(id - 100)?),
             200..=299 => Choice::Accent(ACCENTS.get(id - 200)?.1),
             300..=399 => Choice::Speed(*SPEEDS.get(id - 300)?),

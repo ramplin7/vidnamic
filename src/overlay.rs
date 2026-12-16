@@ -22,7 +22,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::theme::Theme;
-use crate::ui::{self, Font, Hit, Layout, PlayerState, Pointer, Snapshot};
+use crate::preview;
+use crate::ui::{self, Font, Hit, Layout, PlayerState, Pointer, Snapshot, Thumb};
 use crate::win::wide;
 
 const CLASS_NAME: &str = "VidnamicControls";
@@ -42,6 +43,8 @@ pub const ACT_MENU: usize = 7;
 pub const ACT_FULLSCREEN: usize = 8;
 /// lparam = paso de volumen (+/-).
 pub const ACT_VOLUME_STEP: usize = 9;
+pub const ACT_FRAME_BACK: usize = 10;
+pub const ACT_FRAME_FORWARD: usize = 11;
 
 const WM_FONT_READY: u32 = WM_APP + 21;
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -75,6 +78,13 @@ struct Overlay {
     anim_start: Option<Instant>,
     last_activity: Instant,
     last_cursor: POINT,
+    // Vista previa.
+    thumb: Option<Thumb>,
+    thumb_generation: u64,
+    thumb_requested: f64,
+    /// Tras soltar la barra, a dónde se ha saltado (para no "rebotar" al
+    /// tiempo anterior mientras mpv llega al fotograma).
+    seek_hold: Option<(f64, Instant)>,
 }
 
 thread_local! {
@@ -155,9 +165,14 @@ pub fn create(owner: HWND, theme: Theme) {
                 anim_start: None,
                 last_activity: Instant::now(),
                 last_cursor: POINT { x: 0, y: 0 },
+                thumb: None,
+                thumb_generation: 0,
+                thumb_requested: -1.0,
+                seek_hold: None,
             })
         });
         SetTimer(hwnd, TIMER_POLL, POLL_MS, None);
+        preview::set_target(hwnd);
 
         // La fuente (unos cientos de KB) se lee fuera del hilo de la interfaz.
         let target = hwnd as isize;
@@ -189,6 +204,32 @@ pub fn update_state(f: impl FnOnce(&mut PlayerState)) {
     with(|o| {
         f(&mut o.state);
         o.redraw(false);
+    });
+}
+
+/// Tiempo de reproducción que llega de mpv. Mientras arrastras (y justo
+/// después de soltar) manda la posición del ratón, así la barra no parpadea.
+pub fn set_time(t: f64) {
+    with(|o| {
+        if o.pointer.dragging == Some(Hit::Seek) {
+            return;
+        }
+        if let Some((target, since)) = o.seek_hold {
+            if (t - target).abs() > 0.25 && since.elapsed() < Duration::from_millis(1500) {
+                return;
+            }
+            o.seek_hold = None;
+        }
+        o.state.time = t;
+        o.redraw(false);
+    });
+}
+
+/// El archivo ha cambiado: la miniatura anterior ya no vale.
+pub fn reset_preview() {
+    with(|o| {
+        o.thumb = None;
+        o.thumb_requested = -1.0;
     });
 }
 
@@ -302,12 +343,12 @@ impl Overlay {
             return;
         }
         let l = self.layout.as_ref().unwrap();
-        let snap = ui::snapshot(&self.theme, l, &self.state, &self.pointer);
+        let snap = ui::snapshot(&self.theme, l, &self.state, &self.pointer, self.thumb.as_ref());
         if !force && self.snapshot.as_ref() == Some(&snap) {
             return;
         }
         let Some(pm) = self.pixmap.as_mut() else { return };
-        ui::render(pm, &self.theme, l, &self.state, &self.pointer, self.font.as_ref());
+        ui::render(pm, &self.theme, l, &self.state, &self.pointer, self.font.as_ref(), self.thumb.as_ref());
         // RGBA premultiplicado (tiny-skia) -> BGRA premultiplicado (GDI).
         if !self.bits.is_null() {
             let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, pm.data().len()) };
@@ -409,12 +450,24 @@ impl Overlay {
         let moved = pt.x != self.last_cursor.x || pt.y != self.last_cursor.y;
         self.last_cursor = pt;
         let minimized = unsafe { IsIconic(self.owner) } != 0;
-        if inside && moved && !minimized {
+        // "Mostrar al bajar el ratón": solo cuenta la franja inferior.
+        let zone = if self.theme.reveal_bottom {
+            let h = self.layout.as_ref().map(|l| l.height as i32).unwrap_or(200);
+            pt.y >= rc.bottom - h.max((rc.bottom - rc.top) / 4)
+        } else {
+            true
+        };
+        if inside && moved && zone && !minimized {
             self.last_activity = Instant::now();
             self.set_shown(true);
         }
         let over_bar = self.pointer.hover.is_some() || self.pointer.dragging.is_some();
         let paused_keep = self.state.paused && self.theme.keep_visible_paused;
+        // Fuera de la franja inferior se oculta enseguida.
+        if self.theme.reveal_bottom && inside && moved && !zone && !over_bar && !paused_keep && self.shown {
+            self.set_shown(false);
+            return;
+        }
         let timeout = self.last_activity.elapsed() > Duration::from_millis(self.theme.hide_after_ms as u64);
         if self.shown && !over_bar && !paused_keep && (timeout || (!inside && moved)) {
             self.set_shown(false);
@@ -427,6 +480,18 @@ impl Overlay {
         let hover = ui::hit_test(l, x, y);
         self.pointer.hover = hover;
         self.pointer.x = Some(x);
+        if self.theme.thumbnails
+            && self.state.duration > 0.0
+            && (hover == Some(Hit::Seek) || self.pointer.dragging == Some(Hit::Seek))
+        {
+            let t = ui::seek_fraction(l, x) * self.state.duration;
+            // No pedir otra si apenas se ha movido (medio segundo o un píxel).
+            let step = (self.state.duration / l.width.max(1) as f64).max(0.5);
+            if (t - self.thumb_requested).abs() >= step {
+                self.thumb_requested = t;
+                preview::request(t);
+            }
+        }
         match self.pointer.dragging {
             Some(Hit::Seek) => {
                 let ms = self.seek_ms(x);
@@ -463,6 +528,8 @@ impl Overlay {
                 self.state.paused = !self.state.paused;
                 self.post(ACT_TOGGLE_PAUSE, 0);
             }
+            Some(Hit::FrameBack) => self.post(ACT_FRAME_BACK, 0),
+            Some(Hit::FrameForward) => self.post(ACT_FRAME_FORWARD, 0),
             Some(Hit::Seek) if self.state.duration > 0.0 => {
                 self.pointer.dragging = Some(Hit::Seek);
                 unsafe { SetCapture(self.hwnd) };
@@ -489,7 +556,10 @@ impl Overlay {
 
     fn button_up(&mut self, x: f32) {
         if self.pointer.dragging == Some(Hit::Seek) {
-            self.post(ACT_SEEK_EXACT, self.seek_ms(x));
+            let ms = self.seek_ms(x);
+            self.state.time = ms as f64 / 1000.0;
+            self.seek_hold = Some((self.state.time, Instant::now()));
+            self.post(ACT_SEEK_EXACT, ms);
         }
         if self.pointer.dragging.take().is_some() {
             unsafe { ReleaseCapture() };
@@ -518,6 +588,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 TIMER_ANIM => with(|o| o.step_anim()),
                 _ => None,
             };
+            0
+        }
+        preview::WM_PREVIEW_FRAME => {
+            let f = *Box::from_raw(lparam as *mut preview::Frame);
+            with(|o| {
+                let size = tiny_skia::IntSize::from_wh(f.width, f.height);
+                if let Some(pm) = size.and_then(|s| Pixmap::from_vec(f.rgba, s)) {
+                    o.thumb_generation += 1;
+                    o.thumb = Some(Thumb { pixmap: pm, generation: o.thumb_generation });
+                    o.redraw(false);
+                }
+            });
             0
         }
         WM_FONT_READY => {

@@ -55,6 +55,11 @@ thread_local! {
     static CONFIG_MTIME: std::cell::Cell<Option<std::time::SystemTime>> = const { std::cell::Cell::new(None) };
     static SPEED: std::cell::Cell<f64> = const { std::cell::Cell::new(1.0) };
     static LAST_TIME: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+    /// Salto en curso al arrastrar y el siguiente pendiente (solo se manda uno
+    /// a la vez para que cada fotograma pedido llegue a pintarse).
+    static SEEK_BUSY: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    static SEEK_PENDING: std::cell::Cell<Option<(f64, bool)>> = const { std::cell::Cell::new(None) };
+    static PRECISE_SEEK: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     /// No hay vídeo cargado.
     static IDLE: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
     /// Versión que ofrece el aviso de actualización.
@@ -131,7 +136,11 @@ pub fn run() {
     if let Some(f) = &file {
         mpv.command_async(&["loadfile", &f.to_string_lossy()]);
     }
-    start_update_check(hwnd);
+    if theme.auto_update {
+        start_update_check(hwnd);
+    } else {
+        update::cleanup_old();
+    }
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
             mpv,
@@ -261,7 +270,19 @@ fn init_mpv(hwnd: HWND, theme: &Theme) -> Result<Mpv, String> {
     mpv.set_option("keep-open", "yes")?;
 
     // Recordar la posición de cada vídeo.
-    mpv.set_option("save-position-on-quit", "yes")?;
+    mpv.set_option("save-position-on-quit", if theme.remember_position { "yes" } else { "no" })?;
+    PRECISE_SEEK.with(|p| p.set(theme.precise_seek));
+    // Saltos precisos también con el teclado.
+    mpv.set_option("hr-seek", "yes")?;
+    // Capturas (tecla S) en Imágenes\Vidnamic.
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        let dir = PathBuf::from(profile).join("Pictures").join(APP_NAME);
+        let dir = dir.to_string_lossy();
+        if mpv.set_option("screenshot-dir", &dir).is_err() {
+            let _ = mpv.set_option("screenshot-directory", &dir);
+        }
+        let _ = mpv.set_option("screenshot-format", "png");
+    }
     if let Some(appdata) = std::env::var_os("APPDATA") {
         let dir = PathBuf::from(appdata).join(APP_NAME).join("watch_later");
         let dir = dir.to_string_lossy();
@@ -280,12 +301,14 @@ fn init_mpv(hwnd: HWND, theme: &Theme) -> Result<Mpv, String> {
     mpv.observe("pause", mpv::FORMAT_FLAG);
     mpv.observe("mute", mpv::FORMAT_FLAG);
     mpv.observe("sid", mpv::FORMAT_STRING);
-    // Atajos propios: Ctrl+O abre un vídeo; clic pausa (o abre si no hay vídeo).
-    mpv.command(&["keybind", "ctrl+o", "script-message vidnamic-open"]);
-    mpv.command(&["keybind", "MBTN_LEFT", "script-message vidnamic-click"]);
-    mpv.command(&["keybind", "MBTN_RIGHT", "script-message vidnamic-menu"]);
-    mpv.command(&["keybind", "WHEEL_UP", "add volume 5"]);
-    mpv.command(&["keybind", "WHEEL_DOWN", "add volume -5"]);
+    mpv.observe("path", mpv::FORMAT_STRING);
+    for (key, cmd) in KEYBINDINGS {
+        mpv.command(&["keybind", key, cmd]);
+    }
+    // 0…9: ir al 0 %…90 % del vídeo.
+    for n in 0..10 {
+        mpv.command(&["keybind", &n.to_string(), &format!("seek {} absolute-percent+exact", n * 10)]);
+    }
     mpv.set_wakeup_callback(on_mpv_wakeup, hwnd);
     Ok(mpv)
 }
@@ -359,7 +382,7 @@ fn handle_mpv_events(hwnd: HWND) {
                         if (v - LAST_TIME.with(|t| t.replace(v))).abs() > 2.0 {
                             overlay::poke();
                         }
-                        overlay::update_state(|s| s.time = v);
+                        overlay::set_time(v);
                     }
                     "duration" => overlay::update_state(|s| s.duration = v),
                     "demuxer-cache-time" => overlay::update_state(|s| s.buffered = v),
@@ -370,9 +393,15 @@ fn handle_mpv_events(hwnd: HWND) {
                     _ => {}
                 }
             }
+            Event::PlaybackRestart => seek_done(),
+            Event::PropertyString(name, value) if name == "path" => {
+                overlay::reset_preview();
+                crate::preview::set_path(value);
+            }
             Event::ClientMessage(args) => match args.first().map(String::as_str) {
                 Some("vidnamic-open") => open_dialog(hwnd),
                 Some("vidnamic-menu") => show_menu(hwnd),
+                Some("vidnamic-settings") => open_settings(hwnd),
                 Some("vidnamic-click") => {
                     if IDLE.with(|i| i.get()) {
                         open_dialog(hwnd);
@@ -472,13 +501,70 @@ fn apply_theme(theme: Theme, save: bool) {
         let _ = theme.save(&config_path());
         CONFIG_MTIME.with(|c| c.set(config_mtime()));
     }
+    PRECISE_SEEK.with(|p| p.set(theme.precise_seek));
     with_mpv(|m| {
         for (k, v) in smoothness_options(&theme) {
             m.set_property(k, v);
         }
+        m.set_property("save-position-on-quit", if theme.remember_position { "yes" } else { "no" });
     });
+    crate::settings::set_theme(&theme);
     overlay::set_theme(theme);
 }
+
+fn open_settings(hwnd: HWND) {
+    if let Some(theme) = overlay::theme() {
+        crate::settings::open(hwnd, theme);
+    }
+}
+
+fn open_config_file(hwnd: HWND) {
+    let path = wide(config_path());
+    let verb = wide("open");
+    unsafe { ShellExecuteW(hwnd, verb.as_ptr(), path.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+}
+
+/// Atajos de teclado "de toda la vida" (VLC, YouTube, reproductor de
+/// Windows). La lista visible está en `settings_ui::SHORTCUTS`.
+const KEYBINDINGS: &[(&str, &str)] = &[
+    ("SPACE", "cycle pause"),
+    ("k", "cycle pause"),
+    ("LEFT", "seek -5 exact"),
+    ("RIGHT", "seek 5 exact"),
+    ("Shift+LEFT", "seek -1 exact"),
+    ("Shift+RIGHT", "seek 1 exact"),
+    ("Ctrl+LEFT", "seek -60"),
+    ("Ctrl+RIGHT", "seek 60"),
+    ("j", "seek -10"),
+    ("l", "seek 10"),
+    (",", "frame-back-step"),
+    (".", "frame-step"),
+    ("UP", "add volume 5"),
+    ("DOWN", "add volume -5"),
+    ("WHEEL_UP", "add volume 5"),
+    ("WHEEL_DOWN", "add volume -5"),
+    ("m", "cycle mute"),
+    ("f", "cycle fullscreen"),
+    ("ENTER", "cycle fullscreen"),
+    ("Alt+ENTER", "cycle fullscreen"),
+    ("F11", "cycle fullscreen"),
+    ("MBTN_LEFT_DBL", "cycle fullscreen"),
+    ("ESC", "set fullscreen no"),
+    ("HOME", "seek 0 absolute exact"),
+    ("[", "multiply speed 1/1.1"),
+    ("]", "multiply speed 1.1"),
+    ("BS", "set speed 1.0"),
+    ("c", "cycle sub"),
+    ("v", "cycle sub-visibility"),
+    ("a", "cycle audio"),
+    ("s", "screenshot"),
+    ("q", "quit"),
+    ("Ctrl+w", "quit"),
+    ("Ctrl+o", "script-message vidnamic-open"),
+    ("Ctrl+,", "script-message vidnamic-settings"),
+    ("MBTN_LEFT", "script-message vidnamic-click"),
+    ("MBTN_RIGHT", "script-message vidnamic-menu"),
+];
 
 /// Cada segundo: si config.ini ha cambiado en disco, recargarlo.
 fn check_config() {
@@ -502,7 +588,8 @@ fn show_menu(hwnd: HWND) {
     let Some(choice) = menu::show(hwnd, &cur) else { return };
     match choice {
         Choice::Open => open_dialog(hwnd),
-        Choice::Preset(p) => apply_theme(Theme::preset(p), true),
+        Choice::Settings => open_settings(hwnd),
+        Choice::Preset(p) => apply_theme(theme.with_preset(p), true),
         Choice::Accent(hex) => {
             theme.accent = Color::parse(hex).unwrap_or(theme.accent);
             apply_theme(theme, true);
@@ -521,13 +608,7 @@ fn show_menu(hwnd: HWND) {
             apply_theme(theme, true);
             with_mpv(|m| m.command(&["show-text", msg, "1200"]));
         }
-        Choice::EditConfig => {
-            let path = wide(config_path());
-            let verb = wide("open");
-            unsafe {
-                ShellExecuteW(hwnd, verb.as_ptr(), path.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL)
-            };
-        }
+        Choice::EditConfig => open_config_file(hwnd),
         Choice::CheckUpdates => {
             with_mpv(|m| m.command(&["show-text", "Buscando actualizaciones…", "3000"]));
             check_updates(hwnd, true, 0);
@@ -538,13 +619,37 @@ fn show_menu(hwnd: HWND) {
     }
 }
 
+/// Salto desde la barra. Mientras se arrastra se manda un salto cada vez y
+/// el siguiente espera a que mpv muestre el fotograma del anterior; así cada
+/// posición se ve exacta y no se acumulan saltos atrasados.
+fn request_seek(t: f64, final_: bool) {
+    let busy = SEEK_BUSY.with(|b| b.get()).is_some_and(|since| since.elapsed().as_millis() < 700);
+    if busy && !final_ {
+        SEEK_PENDING.with(|p| p.set(Some((t, false))));
+        return;
+    }
+    let mode = if final_ || PRECISE_SEEK.with(|p| p.get()) { "absolute+exact" } else { "absolute+keyframes" };
+    SEEK_PENDING.with(|p| p.set(None));
+    SEEK_BUSY.with(|b| b.set(Some(std::time::Instant::now())));
+    with_mpv(|m| m.command_async(&["seek", &format!("{t:.3}"), mode]));
+}
+
+fn seek_done() {
+    SEEK_BUSY.with(|b| b.set(None));
+    if let Some((t, f)) = SEEK_PENDING.with(|p| p.take()) {
+        request_seek(t, f);
+    }
+}
+
 fn overlay_action(hwnd: HWND, action: usize, value: isize) {
     use crate::overlay::*;
-    let secs = |ms: isize| format!("{:.3}", ms as f64 / 1000.0);
+    let secs = |ms: isize| ms as f64 / 1000.0;
     match action {
         ACT_TOGGLE_PAUSE => with_mpv(|m| m.command(&["cycle", "pause"])),
-        ACT_SEEK_FAST => with_mpv(|m| m.command_async(&["seek", &secs(value), "absolute+keyframes"])),
-        ACT_SEEK_EXACT => with_mpv(|m| m.command_async(&["seek", &secs(value), "absolute+exact"])),
+        ACT_SEEK_FAST => request_seek(secs(value), false),
+        ACT_SEEK_EXACT => request_seek(secs(value), true),
+        ACT_FRAME_BACK => with_mpv(|m| m.command(&["frame-back-step"])),
+        ACT_FRAME_FORWARD => with_mpv(|m| m.command(&["frame-step"])),
         ACT_VOLUME => with_mpv(|m| {
             m.set_property("mute", "no");
             m.set_property("volume", &value.to_string());
@@ -685,6 +790,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_UPDATE_AVAILABLE => {
             let tag = *Box::from_raw(lparam as *mut String);
+            crate::settings::set_status(&format!("Hay una versión nueva: {tag}"));
             PENDING_UPDATE.with(|p| *p.borrow_mut() = Some(tag.clone()));
             toast::show(hwnd, toast::State::Available(tag));
             0
@@ -708,7 +814,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_TIMER if wparam == TIMER_UPDATES => {
             // No interrumpir si ya hay un aviso o una instalación en marcha.
-            if toast::current_state().is_none() {
+            let auto = overlay::theme().is_some_and(|t| t.auto_update);
+            if auto && toast::current_state().is_none() {
                 check_updates(hwnd, false, 0);
             }
             0
@@ -716,6 +823,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_UPDATE_NONE => {
             let msg = format!("Tienes la última versión (v{})", update::CURRENT);
             with_mpv(|m| m.command(&["show-text", &msg, "2500"]));
+            crate::settings::set_status("Tienes la última versión");
+            0
+        }
+        crate::settings::WM_SETTINGS_CHANGED => {
+            let theme = *Box::from_raw(lparam as *mut Theme);
+            apply_theme(theme, true);
+            0
+        }
+        crate::settings::WM_SETTINGS_ACTION => {
+            match wparam {
+                crate::settings::ACTION_CHECK_UPDATES => check_updates(hwnd, true, 0),
+                crate::settings::ACTION_OPEN_CONFIG => open_config_file(hwnd),
+                _ => {}
+            }
             0
         }
         WM_TIMER if wparam == TIMER_CONFIG => {

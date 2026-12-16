@@ -90,11 +90,36 @@ pub struct Theme {
     pub show_remaining: bool,
     /// Fluidez del vídeo: "normal" o "alta" (interpolación de fotogramas).
     pub smoothness: String,
+    /// Mostrar los controles solo al acercar el ratón a la parte de abajo.
+    pub reveal_bottom: bool,
+    /// Botones para avanzar/retroceder fotograma a fotograma.
+    pub frame_buttons: bool,
+    /// Miniatura del vídeo al pasar por la barra de progreso.
+    pub thumbnails: bool,
+    /// Al arrastrar, ir al fotograma exacto (si no, al fotograma clave más cercano).
+    pub precise_seek: bool,
+    /// Buscar actualizaciones automáticamente.
+    pub auto_update: bool,
+    /// Recordar en qué punto se quedó cada vídeo.
+    pub remember_position: bool,
 }
 
-pub const PRESETS: &[&str] = &["fluent", "minimal", "cine", "oled", "neon"];
+pub const PRESETS: &[&str] = &["vidnamic", "fluent", "minimal", "cine", "oled", "neon"];
+
+pub fn preset_label(p: &str) -> &'static str {
+    match p {
+        "vidnamic" => "Vidnamic",
+        "fluent" => "Fluent",
+        "minimal" => "Minimal",
+        "cine" => "Cine",
+        "oled" => "OLED",
+        "neon" => "Neón",
+        _ => "Personalizado",
+    }
+}
 
 pub const ACCENTS: &[(&str, &str)] = &[
+    ("Amarillo", "#FFC400"),
     ("Azul", "#60CDFF"),
     ("Violeta", "#B388FF"),
     ("Verde", "#4ADE80"),
@@ -105,18 +130,18 @@ pub const ACCENTS: &[(&str, &str)] = &[
 
 impl Default for Theme {
     fn default() -> Self {
-        Self::preset("fluent")
+        Self::preset("vidnamic")
     }
 }
 
 impl Theme {
     pub fn preset(name: &str) -> Self {
         let base = Theme {
-            preset: "fluent".into(),
+            preset: "vidnamic".into(),
             style: BarStyle::Floating,
-            accent: Color::rgb(0x60, 0xCD, 0xFF),
-            background: Color::rgb(0x20, 0x20, 0x20),
-            background_opacity: 0.86,
+            accent: Color::rgb(0xFF, 0xC4, 0x00),
+            background: Color::rgb(0x0E, 0x0E, 0x0E),
+            background_opacity: 0.9,
             text: Color::rgb(0xFF, 0xFF, 0xFF),
             radius: 14.0,
             seek_height: 4.0,
@@ -125,8 +150,21 @@ impl Theme {
             keep_visible_paused: true,
             show_remaining: false,
             smoothness: "normal".into(),
+            reveal_bottom: false,
+            frame_buttons: true,
+            thumbnails: true,
+            precise_seek: true,
+            auto_update: true,
+            remember_position: true,
         };
         match name.trim().to_lowercase().as_str() {
+            "fluent" => Theme {
+                preset: "fluent".into(),
+                accent: Color::rgb(0x60, 0xCD, 0xFF),
+                background: Color::rgb(0x20, 0x20, 0x20),
+                background_opacity: 0.86,
+                ..base
+            },
             "minimal" => Theme {
                 preset: "minimal".into(),
                 style: BarStyle::Minimal,
@@ -152,6 +190,7 @@ impl Theme {
                 accent: Color::rgb(0xFF, 0xFF, 0xFF),
                 background: Color::rgb(0, 0, 0),
                 background_opacity: 0.94,
+                frame_buttons: false,
                 radius: 10.0,
                 ..base
             },
@@ -165,6 +204,24 @@ impl Theme {
                 ..base
             },
             _ => base,
+        }
+    }
+
+    /// Cambia solo la apariencia a la de un preset y conserva el resto de
+    /// ajustes (comportamiento de los controles, reproducción, etc.).
+    pub fn with_preset(&self, name: &str) -> Self {
+        let p = Theme::preset(name);
+        Theme {
+            preset: p.preset,
+            style: p.style,
+            accent: p.accent,
+            background: p.background,
+            background_opacity: p.background_opacity,
+            text: p.text,
+            radius: p.radius,
+            seek_height: p.seek_height,
+            animation_ms: p.animation_ms,
+            ..self.clone()
         }
     }
 
@@ -188,7 +245,7 @@ impl Theme {
             })
         };
 
-        let preset = pairs.iter().find(|(k, _)| k == "tema").map(|(_, v)| v.as_str()).unwrap_or("fluent");
+        let preset = pairs.iter().find(|(k, _)| k == "tema").map(|(_, v)| v.as_str()).unwrap_or("vidnamic");
         let mut t = Theme::preset(preset);
         let num = |v: &str| v.replace(',', ".").parse::<f32>().ok();
         let yes = |v: &str| matches!(v.to_lowercase().as_str(), "si" | "sí" | "yes" | "true" | "1");
@@ -206,6 +263,12 @@ impl Theme {
                 "visible_en_pausa" => t.keep_visible_paused = yes(v),
                 "tiempo_restante" => t.show_remaining = yes(v),
                 "fluidez" => t.smoothness = v.to_lowercase(),
+                "mostrar_controles" => t.reveal_bottom = v.eq_ignore_ascii_case("abajo"),
+                "botones_fotograma" => t.frame_buttons = yes(v),
+                "miniaturas" => t.thumbnails = yes(v),
+                "busqueda_precisa" => t.precise_seek = yes(v),
+                "actualizar_auto" => t.auto_update = yes(v),
+                "recordar_posicion" => t.remember_position = yes(v),
                 _ => {}
             }
         }
@@ -223,7 +286,8 @@ impl Theme {
             "\
 ; Configuración de Vidnamic. Guarda el archivo y los cambios se aplican al momento.
 ;
-; tema: fluent, minimal, cine, oled, neon. Las demás claves se aplican encima.
+; Lo más cómodo es cambiarla desde Ajustes (clic derecho > Ajustes…).
+; tema: vidnamic, fluent, minimal, cine, oled, neon. Las demás claves se aplican encima.
 tema = {}
 ; estilo de la barra: flotante, barra, minimal
 estilo = {}
@@ -243,6 +307,14 @@ visible_en_pausa = {}
 tiempo_restante = {}
 ; fluidez del vídeo: normal (sincronizado con la pantalla) o alta (además interpola fotogramas)
 fluidez = {}
+; mostrar los controles al mover el ratón (mover) o solo al bajarlo (abajo)
+mostrar_controles = {}
+botones_fotograma = {}
+miniaturas = {}
+; al arrastrar la barra, ir al fotograma exacto
+busqueda_precisa = {}
+actualizar_auto = {}
+recordar_posicion = {}
 ",
             self.preset,
             self.style.name(),
@@ -257,6 +329,12 @@ fluidez = {}
             yn(self.keep_visible_paused),
             yn(self.show_remaining),
             self.smoothness,
+            if self.reveal_bottom { "abajo" } else { "mover" },
+            yn(self.frame_buttons),
+            yn(self.thumbnails),
+            yn(self.precise_seek),
+            yn(self.auto_update),
+            yn(self.remember_position),
         )
     }
 

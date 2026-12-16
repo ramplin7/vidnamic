@@ -14,6 +14,12 @@ mod mpv;
 mod menu;
 #[cfg(windows)]
 mod overlay;
+#[cfg(windows)]
+mod preview;
+#[cfg(windows)]
+mod settings;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod settings_ui;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod theme;
 #[cfg(windows)]

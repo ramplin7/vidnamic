@@ -38,7 +38,28 @@ pub const FORMAT_DOUBLE: c_int = 5;
 
 pub const EVENT_NONE: c_int = 0;
 pub const EVENT_SHUTDOWN: c_int = 1;
+pub const EVENT_COMMAND_REPLY: c_int = 5;
 pub const EVENT_CLIENT_MESSAGE: c_int = 16;
+pub const EVENT_PLAYBACK_RESTART: c_int = 21;
+
+#[repr(C)]
+pub struct mpv_render_context {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct mpv_render_param {
+    pub kind: c_int,
+    pub data: *mut c_void,
+}
+
+pub const RENDER_PARAM_INVALID: c_int = 0;
+pub const RENDER_PARAM_API_TYPE: c_int = 1;
+pub const RENDER_PARAM_SW_SIZE: c_int = 17;
+pub const RENDER_PARAM_SW_FORMAT: c_int = 18;
+pub const RENDER_PARAM_SW_STRIDE: c_int = 19;
+pub const RENDER_PARAM_SW_POINTER: c_int = 20;
+pub const RENDER_UPDATE_FRAME: u64 = 1;
 pub const EVENT_PROPERTY_CHANGE: c_int = 22;
 
 #[link(name = "mpv")]
@@ -57,6 +78,14 @@ extern "C" {
     fn mpv_error_string(error: c_int) -> *const c_char;
     fn mpv_get_property_string(ctx: *mut mpv_handle, name: *const c_char) -> *mut c_char;
     fn mpv_free(data: *mut c_void);
+    pub fn mpv_render_context_create(
+        res: *mut *mut mpv_render_context,
+        mpv: *mut mpv_handle,
+        params: *mut mpv_render_param,
+    ) -> c_int;
+    pub fn mpv_render_context_render(ctx: *mut mpv_render_context, params: *mut mpv_render_param) -> c_int;
+    pub fn mpv_render_context_update(ctx: *mut mpv_render_context) -> u64;
+    pub fn mpv_render_context_free(ctx: *mut mpv_render_context);
 }
 
 /// Envoltorio fino y seguro sobre un `mpv_handle`.
@@ -72,6 +101,10 @@ pub enum Event {
     PropertyDouble(String, Option<f64>),
     /// `script-message ...` (lo usan nuestros atajos de teclado y ratón).
     ClientMessage(Vec<String>),
+    /// Respuesta a un `command_async_id`.
+    CommandReply(u64),
+    /// Terminó un salto (o empezó la reproducción) y ya se ve el fotograma.
+    PlaybackRestart,
     Other,
 }
 
@@ -139,10 +172,24 @@ impl Mpv {
 
     /// Comando asíncrono: nunca bloquea el hilo de la UI.
     pub fn command_async(&self, args: &[&str]) {
+        self.command_async_id(0, args);
+    }
+
+    /// Comando asíncrono cuya respuesta llega como `Event::CommandReply(id)`.
+    pub fn command_async_id(&self, id: u64, args: &[&str]) {
         let owned: Vec<CString> = args.iter().map(|a| cstr(a)).collect();
         let mut ptrs: Vec<*const c_char> = owned.iter().map(|c| c.as_ptr()).collect();
         ptrs.push(std::ptr::null());
-        unsafe { mpv_command_async(self.ctx, 0, ptrs.as_mut_ptr()) };
+        unsafe { mpv_command_async(self.ctx, id, ptrs.as_mut_ptr()) };
+    }
+
+    pub fn raw(&self) -> *mut mpv_handle {
+        self.ctx
+    }
+
+    /// Espera hasta `timeout` segundos a un evento (solo para hilos propios).
+    pub fn wait_event_id(&self, timeout: f64) -> c_int {
+        unsafe { (*mpv_wait_event(self.ctx, timeout)).event_id }
     }
 
     pub fn observe(&self, name: &str, format: c_int) {
@@ -177,6 +224,8 @@ impl Mpv {
                     _ => Event::PropertyString(name, None),
                 })
             }
+            EVENT_COMMAND_REPLY => Some(Event::CommandReply(ev.reply_userdata)),
+            EVENT_PLAYBACK_RESTART => Some(Event::PlaybackRestart),
             EVENT_CLIENT_MESSAGE => {
                 let m = unsafe { &*(ev.data as *const mpv_event_client_message) };
                 let args = (0..m.num_args.max(0) as usize)

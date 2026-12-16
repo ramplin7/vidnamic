@@ -11,14 +11,26 @@
 
 use ab_glyph::{Font as _, FontVec, PxScale, ScaleFont};
 use tiny_skia::{
-    Color as SkColor, FillRule, GradientStop, LineCap, LinearGradient, Paint, PathBuilder, Pixmap, Point,
-    Rect, SpreadMode, Stroke, Transform,
+    Color as SkColor, FillRule, FilterQuality, GradientStop, LineCap, LinearGradient, Paint, PathBuilder, Pattern,
+    Pixmap, Point, Rect, SpreadMode, Stroke, Transform,
 };
 
 use crate::theme::{BarStyle, Color, Theme};
 
 /// Hueco encima de la barra para el globo con el tiempo al pasar por el progreso.
 const TOOLTIP_SPACE: f32 = 40.0;
+/// Hueco si además se enseña la miniatura del vídeo.
+const THUMB_SPACE: f32 = 176.0;
+/// Ancho máximo de la miniatura (px a 100 %).
+pub const THUMB_W: f32 = 224.0;
+const THUMB_MAX_H: f32 = 140.0;
+
+/// Fotograma pequeño para la vista previa de la barra de progreso.
+pub struct Thumb {
+    pub pixmap: Pixmap,
+    /// Contador que cambia con cada miniatura nueva (para saber si repintar).
+    pub generation: u64,
+}
 
 pub struct Font(FontVec);
 
@@ -35,6 +47,21 @@ impl Font {
             .iter()
             .find_map(|p| std::fs::read(p).ok().and_then(|d| FontVec::try_from_vec(d).ok()))
             .map(Font)
+    }
+
+    /// Versión seminegrita para títulos; si no existe, la normal.
+    pub fn load_system_bold() -> Option<Self> {
+        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+        let candidates = [
+            format!("{windir}\\Fonts\\seguisb.ttf"),
+            format!("{windir}\\Fonts\\segoeuib.ttf"),
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf".into(),
+        ];
+        candidates
+            .iter()
+            .find_map(|p| std::fs::read(p).ok().and_then(|d| FontVec::try_from_vec(d).ok()))
+            .map(Font)
+            .or_else(Self::load_system)
     }
 
     pub fn measure(&self, text: &str, px: f32) -> f32 {
@@ -105,6 +132,8 @@ pub struct PlayerState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
     Play,
+    FrameBack,
+    FrameForward,
     Seek,
     Mute,
     Volume,
@@ -150,6 +179,8 @@ pub struct Layout {
     panel: R,
     seek: R,
     play: R,
+    frame_back: R,
+    frame_fwd: R,
     time_x: f32,
     row_cy: f32,
     mute: R,
@@ -162,7 +193,8 @@ pub struct Layout {
 /// Alto de la ventana de la barra (incluye el hueco del globo de tiempo).
 pub fn overlay_height(theme: &Theme, scale: f32) -> u32 {
     let (panel_h, margin) = panel_metrics(theme);
-    ((TOOLTIP_SPACE + panel_h + margin) * scale).ceil() as u32
+    let space = if theme.thumbnails { THUMB_SPACE } else { TOOLTIP_SPACE };
+    ((space + panel_h + margin) * scale).ceil() as u32
 }
 
 fn panel_metrics(theme: &Theme) -> (f32, f32) {
@@ -195,6 +227,13 @@ pub fn layout(theme: &Theme, width: u32, scale: f32) -> Layout {
     let row_cy = panel.y + row_y * s;
     let b = |x: f32| R { x, y: row_cy - btn / 2.0, w: btn, h: btn };
     let play = b(panel.x + pad - 8.0 * s);
+    let small = R { w: btn * 0.82, h: btn * 0.82, y: row_cy - btn * 0.41, x: 0.0 };
+    let (frame_back, frame_fwd) = if theme.frame_buttons {
+        let fb = R { x: play.x + play.w + 2.0 * s, ..small };
+        (fb, R { x: fb.x + fb.w, ..small })
+    } else {
+        (R { x: play.x + play.w, w: 0.0, ..small }, R { x: play.x + play.w, w: 0.0, ..small })
+    };
     let gap = 4.0 * s;
     let fullscreen = b(panel.x + panel.w - pad + 8.0 * s - btn);
     let menu = b(fullscreen.x - gap - btn);
@@ -209,7 +248,9 @@ pub fn layout(theme: &Theme, width: u32, scale: f32) -> Layout {
         panel,
         seek,
         play,
-        time_x: play.x + play.w + 10.0 * s,
+        frame_back,
+        frame_fwd,
+        time_x: frame_fwd.x + frame_fwd.w + 10.0 * s,
         row_cy,
         mute,
         volume,
@@ -223,6 +264,8 @@ pub fn hit_test(l: &Layout, x: f32, y: f32) -> Option<Hit> {
     let items = [
         (l.seek, Hit::Seek),
         (l.play, Hit::Play),
+        (l.frame_back, Hit::FrameBack),
+        (l.frame_fwd, Hit::FrameForward),
         (l.mute, Hit::Mute),
         (l.volume, Hit::Volume),
         (l.subs, Hit::Subtitles),
@@ -272,6 +315,7 @@ pub struct Snapshot {
     subtitles_on: bool,
     pointer: Pointer,
     width: u32,
+    thumb: u64,
 }
 
 fn time_label(theme: &Theme, st: &PlayerState) -> String {
@@ -284,7 +328,7 @@ fn time_label(theme: &Theme, st: &PlayerState) -> String {
     }
 }
 
-pub fn snapshot(theme: &Theme, l: &Layout, st: &PlayerState, p: &Pointer) -> Snapshot {
+pub fn snapshot(theme: &Theme, l: &Layout, st: &PlayerState, p: &Pointer, thumb: Option<&Thumb>) -> Snapshot {
     let frac = |v: f64| if st.duration > 0.0 { (v / st.duration).clamp(0.0, 1.0) } else { 0.0 };
     Snapshot {
         time_text: time_label(theme, st),
@@ -297,6 +341,7 @@ pub fn snapshot(theme: &Theme, l: &Layout, st: &PlayerState, p: &Pointer) -> Sna
         subtitles_on: st.subtitles_on,
         pointer: *p,
         width: l.width,
+        thumb: thumb.map(|t| t.generation).unwrap_or(0),
     }
 }
 
@@ -304,14 +349,14 @@ fn sk(c: Color) -> SkColor {
     SkColor::from_rgba8(c.r, c.g, c.b, c.a)
 }
 
-fn paint(c: Color) -> Paint<'static> {
+pub(crate) fn paint(c: Color) -> Paint<'static> {
     let mut p = Paint::default();
     p.set_color(sk(c));
     p.anti_alias = true;
     p
 }
 
-fn rrect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+pub(crate) fn rrect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
     if r <= 0.01 {
         return Some(PathBuilder::from_rect(Rect::from_xywh(x, y, w, h)?));
@@ -331,7 +376,7 @@ fn rrect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     pb.finish()
 }
 
-fn fill_rrect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, c: Color) {
+pub(crate) fn fill_rrect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, c: Color) {
     if w <= 0.0 || h <= 0.0 || c.a == 0 {
         return;
     }
@@ -340,7 +385,7 @@ fn fill_rrect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, c: Color)
     }
 }
 
-fn fill_circle(pm: &mut Pixmap, cx: f32, cy: f32, r: f32, c: Color) {
+pub(crate) fn fill_circle(pm: &mut Pixmap, cx: f32, cy: f32, r: f32, c: Color) {
     if let Some(path) = PathBuilder::from_circle(cx, cy, r) {
         pm.fill_path(&path, &paint(c), FillRule::Winding, Transform::identity(), None);
     }
@@ -353,7 +398,7 @@ fn stroke(pm: &mut Pixmap, path: Option<tiny_skia::Path>, width: f32, c: Color) 
     }
 }
 
-fn polygon(pm: &mut Pixmap, pts: &[(f32, f32)], c: Color) {
+pub(crate) fn polygon(pm: &mut Pixmap, pts: &[(f32, f32)], c: Color) {
     let mut pb = PathBuilder::new();
     pb.move_to(pts[0].0, pts[0].1);
     for p in &pts[1..] {
@@ -366,7 +411,15 @@ fn polygon(pm: &mut Pixmap, pts: &[(f32, f32)], c: Color) {
 }
 
 /// Pinta la barra completa. `pm` debe medir `l.width` × `l.height`.
-pub fn render(pm: &mut Pixmap, theme: &Theme, l: &Layout, st: &PlayerState, p: &Pointer, font: Option<&Font>) {
+pub fn render(
+    pm: &mut Pixmap,
+    theme: &Theme,
+    l: &Layout,
+    st: &PlayerState,
+    p: &Pointer,
+    font: Option<&Font>,
+    thumb: Option<&Thumb>,
+) {
     let s = l.scale;
     pm.fill(SkColor::TRANSPARENT);
     let bg = theme.background.with_alpha(theme.background_opacity);
@@ -454,6 +507,19 @@ pub fn render(pm: &mut Pixmap, theme: &Theme, l: &Layout, st: &PlayerState, p: &
     } else {
         fill_rrect(pm, cx - icon * 0.75, cy - icon * 0.9, icon * 0.5, icon * 1.8, icon * 0.15, txt);
         fill_rrect(pm, cx + icon * 0.25, cy - icon * 0.9, icon * 0.5, icon * 1.8, icon * 0.15, txt);
+    }
+
+    // Fotograma a fotograma.
+    for (r, hit, dir) in [(l.frame_back, Hit::FrameBack, -1.0f32), (l.frame_fwd, Hit::FrameForward, 1.0)] {
+        if r.w <= 0.0 {
+            continue;
+        }
+        hover_bg(pm, r, hit);
+        let (cx, cy) = (r.cx(), r.cy());
+        let k = icon * 0.62;
+        // Triángulo + barra: |◀  ▶|
+        polygon(pm, &[(cx - dir * k * 0.55, cy - k), (cx - dir * k * 0.55, cy + k), (cx + dir * k * 0.75, cy)], dim);
+        fill_rrect(pm, cx + dir * k * 0.8 - k * 0.14, cy - k, k * 0.28, 2.0 * k, k * 0.1, dim);
     }
 
     // Tiempo.
@@ -553,17 +619,41 @@ pub fn render(pm: &mut Pixmap, theme: &Theme, l: &Layout, st: &PlayerState, p: &
     }
     stroke(pm, pb.finish(), 1.8 * s, txt);
 
-    // Globo con el tiempo al pasar por la barra de progreso.
+    // Vista previa al pasar por la barra de progreso: miniatura + tiempo.
     if let (Some(x), true, Some(f)) = (p.x, seek_active && st.duration > 0.0, font) {
         let t = seek_fraction(l, x) * st.duration;
         let label = format_time(t);
         let size = 12.5 * s;
-        let tw = f.measure(&label, size) + 16.0 * s;
-        let th = 24.0 * s;
-        let tx = (x - tw / 2.0).clamp(2.0, l.width as f32 - tw - 2.0);
-        let ty = l.seek.y - th - 8.0 * s;
-        fill_rrect(pm, tx, ty, tw, th, 6.0 * s, theme.background.with_alpha(0.95));
-        f.draw(pm, &label, tx + 8.0 * s, ty + th / 2.0 + size * 0.36, size, txt);
+        let lw = f.measure(&label, size) + 16.0 * s;
+        let lh = 24.0 * s;
+        let mut label_y = l.seek.y - lh - 8.0 * s;
+        if let (true, Some(th_img)) = (theme.thumbnails, thumb) {
+            let (iw, ih) = (th_img.pixmap.width() as f32, th_img.pixmap.height() as f32);
+            let w = THUMB_W * s;
+            let h = (w * ih / iw).min(THUMB_MAX_H * s);
+            let w = h * iw / ih;
+            let tx = (x - w / 2.0).clamp(4.0 * s, l.width as f32 - w - 4.0 * s);
+            let ty = l.seek.y - h - 14.0 * s;
+            let r = 8.0 * s;
+            fill_rrect(pm, tx - 1.0, ty - 1.0, w + 2.0, h + 2.0, r + 1.0, Color { r: 0, g: 0, b: 0, a: 140 });
+            if let Some(path) = rrect(tx, ty, w, h, r) {
+                let shader = Pattern::new(
+                    th_img.pixmap.as_ref(),
+                    SpreadMode::Pad,
+                    FilterQuality::Bilinear,
+                    1.0,
+                    Transform::from_row(w / iw, 0.0, 0.0, h / ih, tx, ty),
+                );
+                let paint = Paint { shader, anti_alias: true, ..Default::default() };
+                pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+                let st = Stroke { width: 1.0 * s, ..Default::default() };
+                pm.stroke_path(&path, &self::paint(Color::rgb(255, 255, 255).with_alpha(0.18)), &st, Transform::identity(), None);
+            }
+            label_y = ty + h - lh - 6.0 * s;
+        }
+        let lx = (x - lw / 2.0).clamp(2.0, l.width as f32 - lw - 2.0);
+        fill_rrect(pm, lx, label_y, lw, lh, lh / 2.0, theme.background.with_alpha(0.92));
+        f.draw(pm, &label, lx + 8.0 * s, label_y + lh / 2.0 + size * 0.36, size, txt);
     }
 }
 
@@ -595,11 +685,11 @@ mod tests {
         let t = Theme::default();
         let l = layout(&t, 1280, 1.0);
         let mut st = PlayerState { duration: 3600.0, time: 10.0, ..Default::default() };
-        let a = snapshot(&t, &l, &st, &Pointer::default());
+        let a = snapshot(&t, &l, &st, &Pointer::default(), None);
         st.time = 10.01;
-        assert_eq!(a, snapshot(&t, &l, &st, &Pointer::default()));
+        assert_eq!(a, snapshot(&t, &l, &st, &Pointer::default(), None));
         st.time = 11.0;
-        assert_ne!(a, snapshot(&t, &l, &st, &Pointer::default()));
+        assert_ne!(a, snapshot(&t, &l, &st, &Pointer::default(), None));
     }
 
     /// Genera capturas de cada tema en target/previews (cargo test -- --ignored).
@@ -609,6 +699,24 @@ mod tests {
         let font = Font::load_system();
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/previews");
         std::fs::create_dir_all(&dir).unwrap();
+        // Miniatura de prueba: un degradado con un "sol".
+        let thumb = {
+            let mut pm = Pixmap::new(320, 180).unwrap();
+            let shader = LinearGradient::new(
+                Point::from_xy(0.0, 0.0),
+                Point::from_xy(0.0, 180.0),
+                vec![
+                    GradientStop::new(0.0, SkColor::from_rgba8(255, 140, 60, 255)),
+                    GradientStop::new(1.0, SkColor::from_rgba8(40, 20, 80, 255)),
+                ],
+                SpreadMode::Pad,
+                Transform::identity(),
+            )
+            .unwrap();
+            pm.fill_rect(Rect::from_xywh(0.0, 0.0, 320.0, 180.0).unwrap(), &Paint { shader, ..Default::default() }, Transform::identity(), None);
+            fill_circle(&mut pm, 220.0, 70.0, 30.0, Color::rgb(255, 230, 150));
+            Some(Thumb { pixmap: pm, generation: 1 })
+        };
         for preset in crate::theme::PRESETS {
             let t = Theme::preset(preset);
             let l = layout(&t, 1280, 1.25);
@@ -623,7 +731,7 @@ mod tests {
                 ..Default::default()
             };
             let p = Pointer { hover: Some(Hit::Seek), x: Some(l.seek.x + l.seek.w * 0.62), dragging: None };
-            render(&mut pm, &t, &l, &st, &p, font.as_ref());
+            render(&mut pm, &t, &l, &st, &p, font.as_ref(), thumb.as_ref());
             pm.save_png(dir.join(format!("{preset}.png"))).unwrap();
         }
     }

@@ -27,32 +27,44 @@ Se instala una sola vez; los parches llegan desde la propia app. Unos segundos d
 ## Uso
 
 - Al abrirlo sin vídeo: arrastra uno a la ventana, haz clic o pulsa `Ctrl+O`.
-- **Barra de controles propia** (play/pausa, progreso con vista previa del tiempo, tiempo, volumen, subtítulos, menú, pantalla completa). Aparece al mover el ratón y se oculta sola con una animación suave; se queda visible en pausa.
-- Clic en el vídeo pausa, doble clic pantalla completa, rueda del ratón volumen, **clic derecho abre el menú** (estilo, color, velocidad, pistas, ajustes).
-- Atajos de mpv: `Espacio` pausa, `←/→` 5 s, `↑/↓` 1 min, `F` pantalla completa, `Esc` salir de pantalla completa, `9/0` volumen, `[ ]` velocidad, `J` subtítulos, `#` pista de audio, `Q` salir guardando la posición.
-- Recuerda dónde te quedaste en cada vídeo.
+- **Barra de controles propia**: play/pausa, fotograma anterior/siguiente, progreso con **miniatura del fotograma** al pasar o arrastrar, tiempo, volumen, subtítulos, menú y pantalla completa.
+- Arrastrar la barra va al **fotograma exacto** (se puede cambiar a fotogramas clave en Ajustes para equipos lentos).
+- Clic en el vídeo pausa, doble clic pantalla completa, rueda volumen, **clic derecho abre el menú**.
 
-## Personalización
+### Atajos de teclado
+
+| Tecla | Acción |
+|---|---|
+| `Espacio` · `K` | Reproducir / pausar |
+| `←` `→` | ∓5 s (exacto) |
+| `Mayús` + `←` `→` | ∓1 s |
+| `Ctrl` + `←` `→` | ∓1 min |
+| `J` · `L` | ∓10 s |
+| `,` · `.` | Fotograma anterior / siguiente |
+| `↑` `↓` · rueda | Volumen |
+| `M` | Silenciar |
+| `F` · `Intro` · `F11` · doble clic | Pantalla completa (`Esc` para salir) |
+| `0` … `9` | Ir al 0 %…90 % |
+| `Inicio` | Volver al principio |
+| `[` `]` · `Retroceso` | Velocidad −/+ · normal |
+| `C` · `V` | Cambiar / ocultar subtítulos |
+| `A` | Cambiar pista de audio |
+| `S` | Captura (Imágenes\Vidnamic) |
+| `Ctrl+O` · `Ctrl+,` | Abrir vídeo · Ajustes |
+| `Q` · `Ctrl+W` | Salir recordando la posición |
+
+## Ajustes
+
+![Ajustes](docs/ajustes.png)
+
+Clic derecho → **Ajustes…** (o `Ctrl+,`). Todo se aplica al momento y se guarda en `%APPDATA%\Vidnamic\config.ini`:
+
+- **Apariencia**: tema (Vidnamic negro y amarillo, Fluent, Minimal, Cine, OLED, Neón), estilo de barra, color de acento, opacidad, esquinas, grosor de la barra de progreso y duración de las animaciones.
+- **Controles**: mostrarlos al mover el ratón o solo al bajarlo, mantenerlos u ocultarlos en pausa, tiempo hasta ocultar, tiempo restante, botones fotograma a fotograma y miniaturas.
+- **Reproducción**: búsqueda precisa, fluidez alta (interpolación) y recordar posición.
+- **Actualizaciones**: buscar ahora o automáticamente.
 
 ![Temas de la barra](docs/temas.png)
-
-Desde el menú del clic derecho: **Estilo** (Fluent, Minimal, Cine, OLED, Neón), **Color** de acento, tiempo restante y fluidez alta. Para todo lo demás, *Editar configuración…* abre `%APPDATA%\Vidnamic\config.ini`; al guardarlo se aplica al momento:
-
-```ini
-tema = fluent            ; fluent, minimal, cine, oled, neon
-estilo = flotante        ; flotante, barra, minimal
-acento = #60CDFF
-fondo = #202020
-texto = #FFFFFF
-opacidad_fondo = 0.86
-radio = 14               ; esquinas
-grosor_progreso = 4
-animacion_ms = 180       ; 0 = sin animaciones
-ocultar_tras_ms = 1500
-visible_en_pausa = si
-tiempo_restante = no
-fluidez = normal         ; normal o alta (interpola fotogramas)
-```
 
 ## Rendimiento
 
@@ -61,6 +73,8 @@ fluidez = normal         ; normal o alta (interpola fotogramas)
 - Aparecer y ocultar solo cambian la opacidad y la posición de la ventana, sin volver a pintar.
 - La fuente se carga en segundo plano; la ventana aparece antes de tocar el disco.
 - `video-sync=display-resample` sincroniza el vídeo con el refresco de la pantalla para que no dé tirones.
+- Al arrastrar la barra solo hay un salto en vuelo: el siguiente sale cuando mpv ya ha pintado el fotograma del anterior, así cada posición es exacta y no se acumulan saltos atrasados (ni parpadeos).
+- Las miniaturas las genera un segundo libmpv sin ventana ni audio en otro hilo, a 320 px, saltando a fotogramas clave; se arranca la primera vez que pasas por la barra.
 
 ## Compilar
 

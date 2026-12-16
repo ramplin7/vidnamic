@@ -52,10 +52,24 @@ jobs:
           Copy-Item mpv-dev/libmpv-2.dll dist/
           Compress-Archive -Path dist/* -DestinationPath Vidnamic-windows-x64.zip
 
+      - name: Crear instalador
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          & $iscc /Qp "/DAppVersion=$ver" "/DSourceDir=$PWD\dist" installer\vidnamic.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup falló" }
+          Move-Item out\Vidnamic-setup.exe Vidnamic-setup.exe
+
       - uses: actions/upload-artifact@v4
         with:
           name: vidnamic-windows-x64
-          path: dist
+          path: |
+            Vidnamic-setup.exe
+            Vidnamic-windows-x64.zip
 
       # Se publica la versión al subir una etiqueta vX.Y.Z o al lanzar el
       # workflow a mano (Actions > build > Run workflow). La app la detecta y
@@ -70,4 +84,4 @@ jobs:
           $tag = "v$ver"
           gh release view $tag --repo "${{ github.repository }}" 2>$null
           if ($LASTEXITCODE -eq 0) { throw "La release $tag ya existe: sube la versión en Cargo.toml antes de publicar." }
-          gh release create $tag Vidnamic-windows-x64.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Vidnamic $tag" --generate-notes
+          gh release create $tag Vidnamic-setup.exe Vidnamic-windows-x64.zip --repo "${{ github.repository }}" --target "${{ github.sha }}" --title "Vidnamic $tag" --generate-notes

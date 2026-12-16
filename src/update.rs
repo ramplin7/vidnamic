@@ -6,12 +6,18 @@
 //!   archivos en uso a `*.old` (Windows permite renombrar un .exe o .dll
 //!   cargado, aunque no borrarlo), copiar los nuevos y reabrir.
 //!
+//! Si Vidnamic está instalado (hay desinstalador junto al .exe), en lugar
+//! del .zip se descarga y ejecuta el instalador en modo silencioso, que
+//! conserva el registro como reproductor y vuelve a abrir el vídeo.
+//!
 //! Sin dependencias: usa `curl.exe` y `tar.exe`, que vienen con Windows 10/11.
 
 /// Repositorio del que se leen las releases.
 pub const REPO: &str = "ramplin7/vidnamic";
-/// Nombre del .zip que publica el workflow en cada release.
+/// Versión portable que publica el workflow en cada release.
 pub const ASSET: &str = "Vidnamic-windows-x64.zip";
+/// Instalador que publica el workflow en cada release.
+pub const SETUP_ASSET: &str = "Vidnamic-setup.exe";
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
 /// "v1.2.3" -> [1, 2, 3]. Ignora sufijos como "-beta".
@@ -101,21 +107,49 @@ mod imp {
         PathBuf::from(s)
     }
 
-    /// Descarga e instala la versión `tag`. Devuelve la ruta del nuevo .exe.
-    pub fn apply(tag: &str) -> Result<PathBuf, String> {
-        let dir = install_dir()?;
-        let work = std::env::temp_dir().join("vidnamic-update");
-        let _ = std::fs::remove_dir_all(&work);
-        let extracted = work.join("files");
-        std::fs::create_dir_all(&extracted).map_err(|e| e.to_string())?;
+    /// Qué hacer tras preparar la actualización.
+    pub enum Ready {
+        /// Versión portable ya sustituida: abrir este .exe.
+        Relaunch(PathBuf),
+        /// Versión instalada: ejecutar este instalador en modo silencioso.
+        RunInstaller(PathBuf),
+    }
 
-        let zip = work.join(ASSET);
-        let url = format!("https://github.com/{REPO}/releases/download/{tag}/{ASSET}");
+    fn is_installed() -> bool {
+        install_dir().is_ok_and(|d| d.join("unins000.exe").is_file())
+    }
+
+    fn download(tag: &str, asset: &str, to: &Path) -> Result<(), String> {
+        let url = format!("https://github.com/{REPO}/releases/download/{tag}/{asset}");
         run(Command::new(system_tool("curl.exe"))
             .args(["-fsSL", "--max-time", "600", "-o"])
-            .arg(&zip)
+            .arg(to)
             .arg(&url))
-        .map_err(|e| format!("descarga: {e}"))?;
+        .map(|_| ())
+        .map_err(|e| format!("descarga: {e}"))
+    }
+
+    /// Descarga la versión `tag` y la deja lista para usarse.
+    pub fn apply(tag: &str) -> Result<Ready, String> {
+        let work = std::env::temp_dir().join("vidnamic-update");
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+
+        if is_installed() {
+            let setup = work.join(SETUP_ASSET);
+            download(tag, SETUP_ASSET, &setup)?;
+            return Ok(Ready::RunInstaller(setup));
+        }
+        apply_portable(tag, &work).map(Ready::Relaunch)
+    }
+
+    /// Versión portable: sustituye los archivos junto al .exe.
+    fn apply_portable(tag: &str, work: &Path) -> Result<PathBuf, String> {
+        let dir = install_dir()?;
+        let extracted = work.join("files");
+        std::fs::create_dir_all(&extracted).map_err(|e| e.to_string())?;
+        let zip = work.join(ASSET);
+        download(tag, ASSET, &zip)?;
 
         run(Command::new(system_tool("tar.exe")).arg("-xf").arg(&zip).arg("-C").arg(&extracted))
             .map_err(|e| format!("extracción: {e}"))?;
@@ -153,7 +187,7 @@ mod imp {
             }
             return Err(e);
         }
-        let _ = std::fs::remove_dir_all(&work);
+        let _ = std::fs::remove_dir_all(work);
         Ok(dir.join("vidnamic.exe"))
     }
 

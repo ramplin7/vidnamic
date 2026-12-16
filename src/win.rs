@@ -29,7 +29,7 @@ const APP_NAME: &str = "Vidnamic";
 const WM_MPV_WAKEUP: u32 = WM_APP + 1;
 /// lparam: Box<String> con la etiqueta de la versión nueva.
 const WM_UPDATE_AVAILABLE: u32 = WM_APP + 2;
-/// lparam: Box<Result<PathBuf, String>> con el resultado de instalarla.
+/// lparam: Box<Result<update::Ready, String>> con el resultado de prepararla.
 const WM_UPDATE_DONE: u32 = WM_APP + 3;
 /// Retraso antes de consultar GitHub, para no competir con el primer fotograma.
 const UPDATE_CHECK_DELAY_MS: u64 = 3000;
@@ -374,22 +374,37 @@ fn start_update_install(hwnd: HWND) {
     toast::show(hwnd, toast::State::Installing(tag.clone()));
     let hwnd = hwnd as isize;
     std::thread::spawn(move || {
-        let result: Box<Result<PathBuf, String>> = Box::new(update::apply(&tag));
+        let result: Box<Result<update::Ready, String>> = Box::new(update::apply(&tag));
         let ptr = Box::into_raw(result) as LPARAM;
         if unsafe { PostMessageW(hwnd as HWND, WM_UPDATE_DONE, 0, ptr) } == 0 {
-            drop(unsafe { Box::from_raw(ptr as *mut Result<PathBuf, String>) });
+            drop(unsafe { Box::from_raw(ptr as *mut Result<update::Ready, String>) });
         }
     });
 }
 
-/// Abre la versión nueva en el mismo vídeo y cierra esta (mpv guarda la posición).
-fn relaunch(hwnd: HWND, new_exe: &std::path::Path) {
+/// Abre la versión nueva (o su instalador) en el mismo vídeo y cierra esta;
+/// al cerrar, mpv guarda la posición y la nueva continúa desde ahí.
+fn relaunch(hwnd: HWND, ready: update::Ready) {
     let mut path = None;
     with_mpv(|m| path = m.get_property("path"));
-    let mut cmd = std::process::Command::new(new_exe);
-    cmd.arg("--after-update").arg(std::process::id().to_string());
-    if let Some(p) = path {
-        cmd.arg(p);
+    let mut cmd;
+    match ready {
+        update::Ready::Relaunch(exe) => {
+            cmd = std::process::Command::new(exe);
+            cmd.arg("--after-update").arg(std::process::id().to_string());
+            if let Some(p) = path {
+                cmd.arg(p);
+            }
+        }
+        update::Ready::RunInstaller(setup) => {
+            // /SILENT muestra solo la barra de progreso; el instalador cierra
+            // esta instancia si sigue abierta y reabre el vídeo al terminar.
+            cmd = std::process::Command::new(setup);
+            cmd.args(["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/UPDATE=1"]);
+            if let Some(p) = path {
+                cmd.arg(format!("/OPEN={p}"));
+            }
+        }
     }
     match cmd.spawn() {
         Ok(_) => with_mpv(|m| m.command_async(&["quit"])),
@@ -425,8 +440,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_UPDATE_DONE => {
-            match *Box::from_raw(lparam as *mut Result<PathBuf, String>) {
-                Ok(exe) => relaunch(hwnd, &exe),
+            match *Box::from_raw(lparam as *mut Result<update::Ready, String>) {
+                Ok(ready) => relaunch(hwnd, ready),
                 Err(e) => toast::show(hwnd, toast::State::Failed(e)),
             }
             0

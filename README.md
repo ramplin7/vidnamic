@@ -12,11 +12,14 @@ Reproductor de vídeo minimalista para Windows pensado para una sola cosa: abrir
 
 ## Descargar
 
-Última versión: [Releases](https://github.com/ramplin7/vidnamic/releases/latest) → `Vidnamic-windows-x64.zip`. Descomprímelo en una carpeta (por ejemplo `%LOCALAPPDATA%\Vidnamic`) y abre `vidnamic.exe`; no necesita instalación ni permisos de administrador.
+Última versión: [Releases](https://github.com/ramplin7/vidnamic/releases/latest).
+
+- **`Vidnamic-setup.exe` (recomendado):** instalador sin permisos de administrador. Crea el acceso en el menú Inicio, registra Vidnamic para los formatos de vídeo habituales (mp4, mkv, avi, mov, webm…) y al terminar abre *Aplicaciones predeterminadas* para que lo elijas como reproductor con un clic. Windows no permite que ninguna app (tampoco VLC) se ponga sola como predeterminada.
+- **`Vidnamic-windows-x64.zip`:** versión portable, sin instalar.
 
 ## Actualizaciones
 
-Unos segundos después de abrir, Vidnamic consulta en segundo plano la última release de GitHub. Si hay una versión nueva aparece un aviso en la esquina del vídeo con **Actualizar** y **Más tarde**. Al actualizar descarga el .zip, sustituye los archivos y se reabre en el mismo punto del vídeo.
+Unos segundos después de abrir, Vidnamic consulta en segundo plano la última release de GitHub. Si hay una versión nueva aparece un aviso en la esquina del vídeo con **Actualizar** y **Más tarde**. Al actualizar descarga la versión nueva (el instalador si está instalado, el .zip si es portable), la aplica y se reabre en el mismo punto del vídeo.
 
 - Para publicar una versión: sube `version` en `Cargo.toml`, haz commit y en [Actions → build → Run workflow](https://github.com/ramplin7/vidnamic/actions/workflows/build.yml) pulsa **Run workflow** (o sube una etiqueta `vX.Y.Z`). El workflow compila y publica la release.
 - Para desactivar la comprobación: variable de entorno `VIDNAMIC_NO_UPDATE=1`.
@@ -40,7 +43,7 @@ El workflow de GitHub Actions (`.github/workflows/build.yml`) hace estos pasos y
 
 1. ✅ Esqueleto: ventana Win32 + libmpv, aceleración por hardware, instancia única, arrastrar y soltar, pantalla completa, recordar posición.
 1. ✅ Releases en GitHub y aviso de actualización dentro del reproductor.
-2. Asociación de archivos e instalador por usuario (sin admin).
+2. ✅ Instalador por usuario (sin admin) y registro como reproductor predeterminado.
 3. Benchmarks automáticos frente a VLC, mpv, MPC-HC y el reproductor de Windows.
 4. Modo residente opcional en la bandeja para apertura en frío ≈ 0.
 5. Lista de la carpeta, miniaturas en la barra (en proceso aparte), capturas.

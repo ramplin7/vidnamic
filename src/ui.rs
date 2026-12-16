@@ -283,6 +283,12 @@ pub fn layout(theme: &Theme, width: u32, scale: f32) -> Layout {
     }
 }
 
+/// Tamaño máximo de la miniatura en píxeles reales (ancho, alto).
+pub fn thumb_box(theme: &Theme, l: &Layout) -> (i32, i32) {
+    let w = thumb_width(theme) * l.scale;
+    (w.round() as i32, (w * THUMB_MAX_ASPECT).round() as i32)
+}
+
 impl Layout {
     /// Distancia desde el borde inferior de la ventana hasta lo alto del panel.
     pub fn panel_reach(&self) -> f32 {
@@ -450,11 +456,16 @@ pub fn render(
     font: Option<&Font>,
     thumb: Option<&Thumb>,
 ) {
+    render_base(pm, theme, l);
+    render_content(pm, theme, l, st, p, font, thumb);
+}
+
+/// Fondo de la barra (sombra, panel). No depende del ratón ni del tiempo:
+/// la barra lo guarda y lo copia en cada repintado en vez de redibujarlo.
+pub fn render_base(pm: &mut Pixmap, theme: &Theme, l: &Layout) {
     let s = l.scale;
     pm.fill(SkColor::TRANSPARENT);
     let bg = theme.background.with_alpha(theme.background_opacity);
-    let txt = theme.text;
-    let dim = txt.with_alpha(0.7);
     let panel = l.panel;
 
     // Fondo.
@@ -501,6 +512,22 @@ pub fn render(
     if theme.style != BarStyle::Floating {
         fill_rrect(pm, panel.x, panel.y, panel.w, panel.h, 0.0, Color { r: 0, g: 0, b: 0, a: 1 });
     }
+}
+
+/// Todo lo que cambia (progreso, botones, tiempo, miniatura), encima de un
+/// `pm` que ya tiene el fondo de `render_base`.
+pub fn render_content(
+    pm: &mut Pixmap,
+    theme: &Theme,
+    l: &Layout,
+    st: &PlayerState,
+    p: &Pointer,
+    font: Option<&Font>,
+    thumb: Option<&Thumb>,
+) {
+    let s = l.scale;
+    let txt = theme.text;
+    let dim = txt.with_alpha(0.7);
 
     // Barra de progreso.
     let seek_active = p.hover == Some(Hit::Seek) || p.dragging == Some(Hit::Seek);
@@ -662,8 +689,11 @@ pub fn render(
             let w = thumb_width(theme) * s;
             let h = (w * ih / iw).min(w * THUMB_MAX_ASPECT);
             let w = h * iw / ih;
-            let tx = (x - w / 2.0).clamp(4.0 * s, l.width as f32 - w - 4.0 * s);
-            let ty = l.seek.y - h - 14.0 * s;
+            // Generada a este mismo tamaño: pintarla píxel a píxel, sin
+            // reescalar ni posiciones fraccionarias (que la emborronan).
+            let (w, h) = if (w - iw).abs() <= 2.0 && (h - ih).abs() <= 2.0 { (iw, ih) } else { (w, h) };
+            let tx = (x - w / 2.0).clamp(4.0 * s, l.width as f32 - w - 4.0 * s).round();
+            let ty = (l.seek.y - h - 14.0 * s).round();
             let r = 8.0 * s;
             fill_rrect(pm, tx - 1.0, ty - 1.0, w + 2.0, h + 2.0, r + 1.0, Color { r: 0, g: 0, b: 0, a: 140 });
             if let Some(path) = rrect(tx, ty, w, h, r) {
@@ -764,5 +794,72 @@ mod tests {
             render(&mut pm, &t, &l, &st, &p, font.as_ref(), thumb.as_ref());
             pm.save_png(dir.join(format!("{preset}.png"))).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod bench {
+    use super::*;
+
+    /// Coste de repintar la barra al mover el ratón (cargo test --release -- --ignored medir).
+    #[test]
+    #[ignore]
+    fn medir() {
+        let font = Font::load_system();
+        let t = Theme::default();
+        let l = layout(&t, 2560, 1.25);
+        let mut pm = Pixmap::new(l.width, l.height).unwrap();
+        let st = PlayerState { duration: 3600.0, time: 100.0, volume: 70.0, ..Default::default() };
+        let thumb = Thumb { pixmap: std::rc::Rc::new(Pixmap::new(262, 147).unwrap()), generation: 1 };
+        let n = 200;
+        let start = std::time::Instant::now();
+        let mut dst = vec![0u8; pm.data().len()];
+        for i in 0..n {
+            let p = Pointer { hover: Some(Hit::Seek), x: Some(100.0 + i as f32 * 5.0), dragging: None };
+            render(&mut pm, &t, &l, &st, &p, font.as_ref(), Some(&thumb));
+            for (d, s) in dst.chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
+                d[0] = s[2];
+                d[1] = s[1];
+                d[2] = s[0];
+                d[3] = s[3];
+            }
+        }
+        eprintln!("{}x{}: {:.2} ms por repintado", l.width, l.height, start.elapsed().as_secs_f64() * 1000.0 / n as f64);
+        let start = std::time::Instant::now();
+        for _ in 0..n {
+            pm.fill(SkColor::TRANSPARENT);
+        }
+        eprintln!("fill: {:.2} ms", start.elapsed().as_secs_f64() * 1000.0 / n as f64);
+        let start = std::time::Instant::now();
+        for i in 0..n {
+            let p = Pointer { hover: Some(Hit::Seek), x: Some(100.0 + i as f32 * 5.0), dragging: None };
+            render(&mut pm, &t, &l, &st, &p, font.as_ref(), None);
+        }
+        eprintln!("sin miniatura: {:.2} ms", start.elapsed().as_secs_f64() * 1000.0 / n as f64);
+        let start = std::time::Instant::now();
+        for i in 0..n {
+            let p = Pointer { hover: Some(Hit::Seek), x: Some(100.0 + i as f32 * 5.0), dragging: None };
+            render(&mut pm, &t, &l, &st, &p, None, None);
+        }
+        eprintln!("sin texto: {:.2} ms", start.elapsed().as_secs_f64() * 1000.0 / n as f64);
+        let start = std::time::Instant::now();
+        for _ in 0..n {
+            for (d, s) in dst.chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
+                d[0] = s[2];
+                d[1] = s[1];
+                d[2] = s[0];
+                d[3] = s[3];
+            }
+        }
+        eprintln!("copia: {:.2} ms", start.elapsed().as_secs_f64() * 1000.0 / n as f64);
+        let mut base = Pixmap::new(l.width, l.height).unwrap();
+        render_base(&mut base, &t, &l);
+        let start = std::time::Instant::now();
+        for i in 0..n {
+            let p = Pointer { hover: Some(Hit::Seek), x: Some(100.0 + i as f32 * 5.0), dragging: None };
+            pm.data_mut().copy_from_slice(base.data());
+            render_content(&mut pm, &t, &l, &st, &p, font.as_ref(), Some(&thumb));
+        }
+        eprintln!("con fondo guardado: {:.2} ms", start.elapsed().as_secs_f64() * 1000.0 / n as f64);
     }
 }

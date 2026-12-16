@@ -67,6 +67,8 @@ struct Overlay {
     layout: Option<Layout>,
     snapshot: Option<Snapshot>,
     pixmap: Option<Pixmap>,
+    /// Fondo ya pintado (sombra y panel): se copia en cada repintado.
+    base: Option<Pixmap>,
     dc: HDC,
     bitmap: HBITMAP,
     bits: *mut u8,
@@ -168,6 +170,7 @@ pub fn create(owner: HWND, theme: Theme) {
                 layout: None,
                 snapshot: None,
                 pixmap: None,
+                base: None,
                 dc,
                 bitmap: std::ptr::null_mut(),
                 bits: std::ptr::null_mut(),
@@ -308,23 +311,32 @@ pub fn reposition() {
     with(|o| {
         o.layout = None;
         if o.shown {
-            unsafe {
-                SetWindowPos(
-                    o.hwnd,
-                    HWND_TOP,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-                );
-            }
+            o.raise_if_active();
         }
         o.redraw(true);
     });
 }
 
 impl Overlay {
+    /// Sube la barra por encima del vídeo solo si el reproductor es la
+    /// ventana activa: así nunca tapa Ajustes ni otras aplicaciones.
+    fn raise_if_active(&self) {
+        unsafe {
+            if GetForegroundWindow() != self.owner {
+                return;
+            }
+            SetWindowPos(
+                self.hwnd,
+                HWND_TOP,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            );
+        }
+    }
+
     fn post(&self, action: usize, value: isize) {
         unsafe { PostMessageW(self.owner, WM_OVERLAY_ACTION, action, value) };
     }
@@ -356,6 +368,18 @@ impl Overlay {
             self.alloc_bitmap(l.width, l.height);
         }
         self.pixmap = Pixmap::new(l.width, l.height);
+        self.base = Pixmap::new(l.width, l.height).map(|mut b| {
+            ui::render_base(&mut b, &self.theme, &l);
+            b
+        });
+        // Las miniaturas se generan justo al tamaño en que se ven: siempre
+        // nítidas y todas con la misma calidad.
+        if preview::set_box(ui::thumb_box(&self.theme, &l)) {
+            self.story.clear();
+            self.live = None;
+            self.thumb = None;
+            self.thumb_requested = -1.0;
+        }
         self.snapshot = None;
         self.layout = Some(l);
         true
@@ -400,7 +424,13 @@ impl Overlay {
             return;
         }
         let Some(pm) = self.pixmap.as_mut() else { return };
-        ui::render(pm, &self.theme, l, &self.state, &self.pointer, self.font.as_ref(), self.thumb.as_ref());
+        match self.base.as_ref() {
+            Some(base) => {
+                pm.data_mut().copy_from_slice(base.data());
+                ui::render_content(pm, &self.theme, l, &self.state, &self.pointer, self.font.as_ref(), self.thumb.as_ref());
+            }
+            None => ui::render(pm, &self.theme, l, &self.state, &self.pointer, self.font.as_ref(), self.thumb.as_ref()),
+        }
         // RGBA premultiplicado (tiny-skia) -> BGRA premultiplicado (GDI).
         if !self.bits.is_null() {
             let dst = unsafe { std::slice::from_raw_parts_mut(self.bits, pm.data().len()) };
@@ -458,15 +488,7 @@ impl Overlay {
             self.redraw(true);
             unsafe {
                 ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-                SetWindowPos(
-                    self.hwnd,
-                    HWND_TOP,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-                );
+                self.raise_if_active();
             }
         }
         if self.theme.animation_ms == 0 {
@@ -518,7 +540,11 @@ impl Overlay {
         let mut pt = POINT { x: 0, y: 0 };
         unsafe { GetCursorPos(&mut pt) };
         let rc = self.owner_client_screen();
-        let inside = pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom;
+        // Dentro del vídeo y sin otra ventana encima (Ajustes, otra app…).
+        let inside = pt.x >= rc.left && pt.x < rc.right && pt.y >= rc.top && pt.y < rc.bottom && {
+            let top = unsafe { GetAncestor(WindowFromPoint(pt), GA_ROOT) };
+            top == self.owner || top == self.hwnd
+        };
         let moved = pt.x != self.last_cursor.x || pt.y != self.last_cursor.y;
         self.last_cursor = pt;
         if moved {

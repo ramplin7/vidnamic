@@ -16,6 +16,7 @@
 
 use std::cell::RefCell;
 use std::ffi::{c_char, c_int, c_void, CString};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
@@ -23,12 +24,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::mpv::{self, Mpv};
 
-/// Ancho de las miniaturas en píxeles reales (se escalan al pintarlas).
-const WIDTH: i32 = 384;
-/// Miniaturas de la tira (más pequeñas: son muchas y se ven un instante).
-const STORY_WIDTH: i32 = 256;
+/// Caja en la que caben las miniaturas, en píxeles reales: la barra la fija
+/// al tamaño en que se pintan (así no se escalan y salen nítidas).
+static BOX_W: AtomicI32 = AtomicI32::new(210);
+static BOX_H: AtomicI32 = AtomicI32::new(126);
 /// Cuántas miniaturas tiene la tira como máximo (una cada 2 s en vídeos cortos).
-const STORY_MAX: usize = 160;
+const STORY_MAX: usize = 150;
 /// Si en este tiempo no llega otra petición, se busca el fotograma exacto.
 const REFINE_AFTER: std::time::Duration = std::time::Duration::from_millis(60);
 
@@ -58,6 +59,27 @@ pub struct Frame {
 enum Req {
     Load(String, u64),
     At(f64),
+    /// Ha cambiado el tamaño de las miniaturas: rehacer la tira (con este
+    /// número de generación).
+    Resize(u64),
+}
+
+/// Fija el tamaño de las miniaturas. Devuelve verdadero si ha cambiado (las
+/// que hubiera ya no valen).
+pub fn set_box((w, h): (i32, i32)) -> bool {
+    let (w, h) = (w.clamp(48, 720), h.clamp(32, 480));
+    if BOX_W.swap(w, Ordering::Relaxed) == w && BOX_H.swap(h, Ordering::Relaxed) == h {
+        return false;
+    }
+    BOX_H.store(h, Ordering::Relaxed);
+    GENERATION.with(|g| g.set(g.get() + 1));
+    let g = generation();
+    WORKER.with(|wk| {
+        if let Some(wk) = wk.borrow().as_ref() {
+            let _ = wk.tx.send(Req::Resize(g));
+        }
+    });
+    true
 }
 
 struct Worker {
@@ -206,13 +228,14 @@ fn run(rx: Receiver<Req>, target: isize) {
             mpv.command(&["seek", &format!("{t:.3}"), "absolute+keyframes"]);
             if wait_for(&mpv, mpv::EVENT_PLAYBACK_RESTART, 1.0) {
                 let pos = time_pos(&mpv).unwrap_or(t);
-                send(target, render(&mpv, ctx, STORY_WIDTH, Kind::Story, pos, gen));
+                send(target, render(&mpv, ctx, Kind::Story, pos, gen));
             }
             continue;
         };
         // Quedarse con lo último: el último archivo y el último segundo pedidos.
         let mut load = None;
         let mut at = None;
+        let mut resize = None;
         for req in std::iter::once(first).chain(rx.try_iter()) {
             match req {
                 Req::Load(p, g) => {
@@ -220,12 +243,17 @@ fn run(rx: Receiver<Req>, target: isize) {
                     at = None;
                 }
                 Req::At(t) => at = Some(t),
+                Req::Resize(g) => resize = Some(g),
             }
         }
         if let Some((p, g)) = load {
-            gen = g;
+            gen = gen.max(g);
             mpv.command(&["loadfile", &p]);
             loaded = wait_for(&mpv, mpv::EVENT_PLAYBACK_RESTART, 3.0);
+            story = if loaded { story_positions(&mpv) } else { Vec::new() };
+        }
+        if let Some(g) = resize {
+            gen = gen.max(g);
             story = if loaded { story_positions(&mpv) } else { Vec::new() };
         }
         let (Some(t), true) = (at, loaded) else { continue };
@@ -235,7 +263,7 @@ fn run(rx: Receiver<Req>, target: isize) {
             continue;
         }
         let pos = time_pos(&mpv).unwrap_or(-1.0);
-        send(target, render(&mpv, ctx, WIDTH, Kind::Live, pos, gen));
+        send(target, render(&mpv, ctx, Kind::Live, pos, gen));
         if (pos - t).abs() < 0.02 {
             continue; // ya es el fotograma exacto
         }
@@ -250,7 +278,7 @@ fn run(rx: Receiver<Req>, target: isize) {
         }
         mpv.command(&["seek", &format!("{t:.3}"), "absolute+exact"]);
         if wait_for(&mpv, mpv::EVENT_PLAYBACK_RESTART, 2.0) {
-            send(target, render(&mpv, ctx, WIDTH, Kind::Live, t, gen));
+            send(target, render(&mpv, ctx, Kind::Live, t, gen));
         }
     }
     unsafe { mpv::mpv_render_context_free(ctx) };
@@ -309,14 +337,16 @@ fn wait_for(mpv: &Mpv, id: c_int, timeout: f64) -> bool {
     }
 }
 
-fn render(mpv: &Mpv, ctx: *mut mpv::mpv_render_context, width: i32, kind: Kind, time: f64, generation: u64) -> Option<Frame> {
+fn render(mpv: &Mpv, ctx: *mut mpv::mpv_render_context, kind: Kind, time: f64, generation: u64) -> Option<Frame> {
     let dw: f64 = mpv.get_property("dwidth")?.parse().ok()?;
     let dh: f64 = mpv.get_property("dheight")?.parse().ok()?;
     if dw <= 0.0 || dh <= 0.0 {
         return None;
     }
-    let w = width;
-    let h = ((w as f64 * dh / dw).round() as i32).clamp(16, 400);
+    // Encajar en la caja con la forma del vídeo (horizontal o vertical).
+    let (bw, bh) = (BOX_W.load(Ordering::Relaxed) as f64, BOX_H.load(Ordering::Relaxed) as f64);
+    let (w, h) = if dw / dh >= bw / bh { (bw, bw * dh / dw) } else { (bh * dw / dh, bh) };
+    let (w, h) = ((w.round() as i32).max(16), (h.round() as i32).max(16));
     // Esperar a que el fotograma esté listo para pintar.
     let start = std::time::Instant::now();
     while unsafe { mpv::mpv_render_context_update(ctx) } & mpv::RENDER_UPDATE_FRAME == 0 {

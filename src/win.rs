@@ -84,6 +84,8 @@ thread_local! {
     static CURRENT: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Recién abierto: comprobar que no se ha reanudado justo al final.
     static RESUME_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Giro añadido por el usuario (grados, sentido horario).
+    static ROTATION: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
     static NEIGHBOURS: RefCell<(Option<PathBuf>, Option<PathBuf>)> = const { RefCell::new((None, None)) };
 }
 
@@ -114,6 +116,18 @@ fn check_resumed_at_end() {
             }
         }
     });
+}
+
+/// Gira el vídeo (en la GPU, sin coste) y también las miniaturas.
+fn set_rotation(deg: i32, show: bool) {
+    let deg = deg.rem_euclid(360);
+    ROTATION.with(|r| r.set(deg));
+    with_mpv(|m| m.set_property("video-rotate", &deg.to_string()));
+    crate::preview::set_rotation(deg);
+    overlay::reset_preview();
+    if show {
+        osd(if deg == 0 { "Sin girar".into() } else { format!("Girado {deg}°") }.as_str());
+    }
 }
 
 struct Siblings {
@@ -343,11 +357,21 @@ fn init_mpv(hwnd: HWND, theme: &Theme) -> Result<Mpv, String> {
     let mpv = Mpv::create().ok_or("mpv_create devolvió NULL")?;
     mpv.set_option_i64("wid", hwnd as i64)?;
 
-    // Arranque rápido: no leer mpv.conf del usuario y no sondear
-    // youtube-dl/yt-dlp (lo más lento del arranque de mpv). Los scripts
-    // integrados (la barra de controles) sí se cargan.
+    // Arranque rápido: no leer mpv.conf del usuario, no sondear
+    // youtube-dl/yt-dlp y no cargar los scripts Lua de mpv (su barra, consola
+    // y estadísticas): la barra y los atajos son de Vidnamic.
     mpv.set_option("config", "no")?;
     mpv.set_option("ytdl", "no")?;
+    mpv.set_option("load-scripts", "no")?;
+    // Guardar los shaders compilados: sin esto, D3D11 los compila al abrir
+    // cada vídeo (lo que más tarda en salir el primer fotograma).
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let dir = PathBuf::from(local).join(APP_NAME).join("cache");
+        let _ = std::fs::create_dir_all(&dir);
+        let dir = dir.to_string_lossy();
+        let _ = mpv.set_option("gpu-shader-cache-dir", &dir);
+        let _ = mpv.set_option("icc-cache-dir", &dir);
+    }
 
     // Vídeo en la GPU.
     mpv.set_option("vo", "gpu-next")?;
@@ -517,6 +541,10 @@ fn handle_mpv_events(hwnd: HWND) {
                 let thumbs = overlay::theme().is_some_and(|t| t.thumbnails);
                 crate::preview::set_path(value.clone(), thumbs);
                 RESUME_CHECK.with(|r| r.set(true));
+                // El giro es de cada vídeo: el siguiente empieza sin girar.
+                if ROTATION.with(|r| r.get()) != 0 {
+                    set_rotation(0, false);
+                }
                 find_siblings(hwnd, value);
             }
             Event::ClientMessage(args) => match args.first().map(String::as_str) {
@@ -810,6 +838,8 @@ fn run_action(hwnd: HWND, a: Action) {
         NextSubtitle => with_mpv(|m| m.command_async(&["cycle", "sub"])),
         ToggleSubtitles => with_mpv(|m| m.command_async(&["cycle", "sub-visibility"])),
         NextAudio => with_mpv(|m| m.command_async(&["cycle", "audio"])),
+        RotateRight => set_rotation(ROTATION.with(|r| r.get()) + 90, true),
+        RotateLeft => set_rotation(ROTATION.with(|r| r.get()) - 90, true),
         PrevVideo => open_neighbour(-1),
         NextVideo => open_neighbour(1),
         Screenshot => with_mpv(|m| {
@@ -865,6 +895,7 @@ fn show_menu(hwnd: HWND) {
         smooth: theme.smoothness == "alta",
         has_prev: NEIGHBOURS.with(|n| n.borrow().0.is_some()),
         has_next: NEIGHBOURS.with(|n| n.borrow().1.is_some()),
+        rotation: ROTATION.with(|r| r.get()),
     };
     let Some(choice) = menu::show(hwnd, &cur) else { return };
     match choice {
@@ -880,6 +911,7 @@ fn show_menu(hwnd: HWND) {
         Choice::Speed(s) => with_mpv(|m| m.set_property("speed", &s.to_string())),
         Choice::NextSubtitle => with_mpv(|m| m.command(&["cycle", "sub"])),
         Choice::SubtitlesOff => with_mpv(|m| m.set_property("sid", "no")),
+        Choice::Rotate(deg) => set_rotation(deg, true),
         Choice::NextAudio => with_mpv(|m| m.command(&["cycle", "audio"])),
         Choice::ToggleRemaining => {
             theme.show_remaining = !theme.show_remaining;

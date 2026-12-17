@@ -52,6 +52,7 @@ Los gestiona Vidnamic (funcionan siempre, sin depender del foco de mpv) y se pue
 | `F` · `Intro` · `F11` · doble clic | Pantalla completa (`Esc` para salir) |
 | `0` … `9` | Ir al 0 %…90 % |
 | `Inicio` | Volver al principio |
+| `R` · `Mayús+R` | Girar el vídeo 90° a la derecha / izquierda (también en el menú) |
 | `Re Pág` · `Av Pág` (o `Mayús+P` · `Mayús+N`) | Vídeo anterior / siguiente de la carpeta |
 | `[` `]` · `Retroceso` | Velocidad −/+ · normal |
 | `C` · `V` | Cambiar / ocultar subtítulos |

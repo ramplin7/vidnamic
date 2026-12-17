@@ -28,6 +28,10 @@ use crate::mpv::{self, Mpv};
 /// al tamaño en que se pintan (así no se escalan y salen nítidas).
 static BOX_W: AtomicI32 = AtomicI32::new(210);
 static BOX_H: AtomicI32 = AtomicI32::new(126);
+/// Espera tras abrir un vídeo antes de preparar su tira.
+const START_DELAY: std::time::Duration = std::time::Duration::from_millis(2500);
+/// Giro del vídeo (grados), para girar también las miniaturas.
+static ROTATION: AtomicI32 = AtomicI32::new(0);
 /// Cuántas miniaturas tiene la tira como máximo (una cada 2 s en vídeos cortos).
 const STORY_MAX: usize = 150;
 /// Si en este tiempo no llega otra petición, se busca el fotograma exacto.
@@ -62,6 +66,20 @@ enum Req {
     /// Ha cambiado el tamaño de las miniaturas: rehacer la tira (con este
     /// número de generación).
     Resize(u64),
+    /// Giro del vídeo (grados) y nuevo número de generación.
+    Rotate(i32, u64),
+}
+
+/// Gira las miniaturas como el vídeo (las que había ya no valen).
+pub fn set_rotation(deg: i32) {
+    ROTATION.store(deg, Ordering::Relaxed);
+    GENERATION.with(|g| g.set(g.get() + 1));
+    let g = generation();
+    WORKER.with(|wk| {
+        if let Some(wk) = wk.borrow().as_ref() {
+            let _ = wk.tx.send(Req::Rotate(deg, g));
+        }
+    });
 }
 
 /// Fija el tamaño de las miniaturas. Devuelve verdadero si ha cambiado (las
@@ -175,7 +193,8 @@ fn run(rx: Receiver<Req>, target: isize) {
         ("demuxer-readahead-secs", "0"),
         // Sin atajos que estropeen la imagen: el fotograma debe ser el real.
         ("vd-lavc-skiploopfilter", "nonref"),
-        ("vd-lavc-threads", "4"),
+        // Pocos hilos: la tira nunca debe frenar al vídeo que se está viendo.
+        ("vd-lavc-threads", "2"),
         ("sws-scaler", "fast-bilinear"),
         ("osd-level", "0"),
         ("save-position-on-quit", "no"),
@@ -244,11 +263,40 @@ fn run(rx: Receiver<Req>, target: isize) {
                 }
                 Req::At(t) => at = Some(t),
                 Req::Resize(g) => resize = Some(g),
+                Req::Rotate(deg, g) => {
+                    mpv.set_property("video-rotate", &deg.to_string());
+                    resize = Some(g);
+                }
             }
+        }
+        if let (Some((p, g)), None) = (load.as_ref(), at) {
+            // Recién abierto y sin pedir aún ninguna miniatura: dejar que el
+            // reproductor arranque primero (disco y CPU para él). Si mientras
+            // tanto pasas el ratón por la barra, se empieza al momento.
+            let (mut p, mut g) = (p.clone(), *g);
+            let deadline = std::time::Instant::now() + START_DELAY;
+            loop {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                match rx.recv_timeout(left) {
+                    Ok(Req::Load(np, ng)) => {
+                        p = np;
+                        g = ng;
+                    }
+                    Ok(Req::At(t)) => {
+                        at = Some(t);
+                        break;
+                    }
+                    Ok(Req::Resize(ng)) | Ok(Req::Rotate(_, ng)) => resize = Some(ng),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            }
+            load = Some((p, g));
         }
         if let Some((p, g)) = load {
             gen = gen.max(g);
             mpv.command(&["loadfile", &p]);
+            mpv.set_property("video-rotate", &ROTATION.load(Ordering::Relaxed).to_string());
             loaded = wait_for(&mpv, mpv::EVENT_PLAYBACK_RESTART, 3.0);
             story = if loaded { story_positions(&mpv) } else { Vec::new() };
         }
@@ -338,8 +386,12 @@ fn wait_for(mpv: &Mpv, id: c_int, timeout: f64) -> bool {
 }
 
 fn render(mpv: &Mpv, ctx: *mut mpv::mpv_render_context, kind: Kind, time: f64, generation: u64) -> Option<Frame> {
-    let dw: f64 = mpv.get_property("dwidth")?.parse().ok()?;
-    let dh: f64 = mpv.get_property("dheight")?.parse().ok()?;
+    let dw: f64 = mpv.get_property("video-out-params/dw")?.parse().ok()?;
+    let dh: f64 = mpv.get_property("video-out-params/dh")?.parse().ok()?;
+    // Vídeos girados (móvil en vertical, o girados por el usuario): el
+    // tamaño viene sin girar.
+    let rot: i32 = mpv.get_property("video-out-params/rotate").and_then(|r| r.parse().ok()).unwrap_or(0);
+    let (dw, dh) = if rot.rem_euclid(180) == 90 { (dh, dw) } else { (dw, dh) };
     if dw <= 0.0 || dh <= 0.0 {
         return None;
     }

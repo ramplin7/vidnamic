@@ -19,6 +19,8 @@ pub enum Choice {
     NextSubtitle,
     SubtitlesOff,
     NextAudio,
+    /// Grados absolutos (0, 90, 180, 270).
+    Rotate(i32),
     ToggleRemaining,
     ToggleSmooth,
     EditConfig,
@@ -57,6 +59,7 @@ pub struct Current<'a> {
     pub smooth: bool,
     pub has_prev: bool,
     pub has_next: bool,
+    pub rotation: i32,
 }
 
 /// Muestra el menú en la posición del ratón y devuelve la opción elegida.
@@ -111,6 +114,15 @@ pub fn show(owner: HWND, cur: &Current) -> Option<Choice> {
         add(tracks, 402, "Siguiente pista de audio\tA", false);
         sub(root, tracks, "Pistas");
 
+        let rot = CreatePopupMenu();
+        for (i, (deg, label)) in [(0, "Sin girar"), (90, "90° a la derecha\tR"), (180, "180°"), (270, "90° a la izquierda\tMayús+R")]
+            .iter()
+            .enumerate()
+        {
+            add(rot, 700 + i, label, cur.rotation == *deg);
+        }
+        sub(root, rot, "Girar vídeo");
+
         sep(root);
         add(root, 500, "Mostrar tiempo restante", cur.show_remaining);
         add(root, 501, "Fluidez alta (interpolar fotogramas)", cur.smooth);
@@ -136,6 +148,7 @@ pub fn show(owner: HWND, cur: &Current) -> Option<Choice> {
             400 => Choice::NextSubtitle,
             401 => Choice::SubtitlesOff,
             402 => Choice::NextAudio,
+            700..=703 => Choice::Rotate((id as i32 - 700) * 90),
             500 => Choice::ToggleRemaining,
             501 => Choice::ToggleSmooth,
             502 => Choice::EditConfig,

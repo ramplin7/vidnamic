@@ -82,7 +82,38 @@ thread_local! {
     static FULLSCREEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Archivo abierto y sus vecinos en la carpeta.
     static CURRENT: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// Recién abierto: comprobar que no se ha reanudado justo al final.
+    static RESUME_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static NEIGHBOURS: RefCell<(Option<PathBuf>, Option<PathBuf>)> = const { RefCell::new((None, None)) };
+}
+
+fn time_and_duration(m: &Mpv) -> Option<(f64, f64)> {
+    let t = m.get_property("time-pos")?.parse().ok()?;
+    let d = m.get_property("duration")?.parse().ok()?;
+    Some((t, d))
+}
+
+/// ¿Está en los últimos segundos? (entonces no tiene sentido "continuar
+/// donde lo dejaste").
+fn near_end(t: f64, d: f64) -> bool {
+    d > 0.0 && t >= d - (d * 0.02).clamp(3.0, 15.0)
+}
+
+/// Un vídeo que se cerró ya terminado se guardaba con la posición del final
+/// y, al abrirlo otra vez, empezaba terminado (pantalla quieta, "no carga").
+/// Si se reanuda al final, empezar desde el principio.
+fn check_resumed_at_end() {
+    if !RESUME_CHECK.with(|r| r.replace(false)) {
+        return;
+    }
+    with_mpv(|m| {
+        if let Some((t, d)) = time_and_duration(m) {
+            if near_end(t, d) {
+                m.command_async(&["seek", "0", "absolute+exact"]);
+                m.set_property("pause", "no");
+            }
+        }
+    });
 }
 
 struct Siblings {
@@ -477,11 +508,15 @@ fn handle_mpv_events(hwnd: HWND) {
                     _ => {}
                 }
             }
-            Event::PlaybackRestart => seek_done(),
+            Event::PlaybackRestart => {
+                seek_done();
+                check_resumed_at_end();
+            }
             Event::PropertyString(name, value) if name == "path" => {
                 overlay::reset_preview();
                 let thumbs = overlay::theme().is_some_and(|t| t.thumbnails);
                 crate::preview::set_path(value.clone(), thumbs);
+                RESUME_CHECK.with(|r| r.set(true));
                 find_siblings(hwnd, value);
             }
             Event::ClientMessage(args) => match args.first().map(String::as_str) {
@@ -674,9 +709,21 @@ fn toggle_pause() {
     }
 }
 
+/// Al terminar, mpv se queda en pausa en el último fotograma. Si desde ahí
+/// vuelves atrás (barra, teclado), seguir reproduciendo como YouTube en vez
+/// de quedarse parado en el fotograma ("como que no carga").
+fn resume_if_ended() {
+    if EOF.with(|e| e.get()) && PAUSED.with(|p| p.get()) {
+        with_mpv(|m| m.set_property("pause", "no"));
+    }
+}
+
 fn seek_relative(secs: f64) {
     if IDLE.with(|i| i.get()) {
         return;
+    }
+    if secs < 0.0 {
+        resume_if_ended();
     }
     with_mpv(|m| m.command_async(&["seek", &secs.to_string(), "relative+exact"]));
     overlay::poke();
@@ -753,6 +800,7 @@ fn run_action(hwnd: HWND, a: Action) {
             }
         }
         Start => {
+            resume_if_ended();
             with_mpv(|m| m.command_async(&["seek", "0", "absolute+exact"]));
             overlay::poke();
         }
@@ -789,6 +837,7 @@ fn handle_key(hwnd: HWND, vk: u16, repeat: bool) -> bool {
     // 0…9: ir al 0 %…90 % del vídeo.
     if name.len() == 1 && name.as_bytes()[0].is_ascii_digit() && !IDLE.with(|i| i.get()) {
         let pct = (name.as_bytes()[0] - b'0') as u32 * 10;
+        resume_if_ended();
         with_mpv(|m| m.command_async(&["seek", &pct.to_string(), "absolute-percent+exact"]));
         overlay::poke();
         return true;
@@ -861,6 +910,9 @@ fn request_seek(t: f64, final_: bool) {
     if busy && !final_ {
         SEEK_PENDING.with(|p| p.set(Some((t, false))));
         return;
+    }
+    if final_ {
+        resume_if_ended();
     }
     let mode = if final_ || PRECISE_SEEK.with(|p| p.get()) { "absolute+exact" } else { "absolute+keyframes" };
     SEEK_PENDING.with(|p| p.set(None));
@@ -1147,8 +1199,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_CLOSE => {
             // "quit" guarda la posición; mpv responde con SHUTDOWN y entonces cerramos.
+            // Si el vídeo ya ha terminado, no guardarla: la próxima vez empieza de cero.
             let mut sent = false;
             with_mpv(|m| {
+                let ended = EOF.with(|e| e.get()) || time_and_duration(m).is_some_and(|(t, d)| near_end(t, d));
+                if ended {
+                    m.set_property("save-position-on-quit", "no");
+                    m.command(&["delete-watch-later-config"]);
+                }
                 m.command_async(&["quit"]);
                 sent = true;
             });

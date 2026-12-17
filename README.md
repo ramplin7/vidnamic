@@ -33,6 +33,7 @@ Se instala una sola vez; los parches llegan desde la propia app. Unos segundos d
 - Clic en el vídeo pausa, doble clic pantalla completa, rueda volumen, **clic derecho abre el menú**.
 - La barra aparece al mover el ratón y se oculta (junto con el cursor) al dejarlo quieto o salir de la ventana; nunca con el ratón encima. Con *Al bajar el ratón* solo aparece en la franja de abajo y se queda mientras el ratón esté ahí.
 - Al final del vídeo, *reproducir* vuelve a empezar.
+- Flechas ⏮ ⏭ junto a play para pasar al vídeo anterior o siguiente de la misma carpeta, en orden natural como el Explorador ("cap 2" antes que "cap 10").
 
 ### Atajos de teclado
 
@@ -51,6 +52,7 @@ Los gestiona Vidnamic (funcionan siempre, sin depender del foco de mpv) y se pue
 | `F` · `Intro` · `F11` · doble clic | Pantalla completa (`Esc` para salir) |
 | `0` … `9` | Ir al 0 %…90 % |
 | `Inicio` | Volver al principio |
+| `Re Pág` · `Av Pág` (o `Mayús+P` · `Mayús+N`) | Vídeo anterior / siguiente de la carpeta |
 | `[` `]` · `Retroceso` | Velocidad −/+ · normal |
 | `C` · `V` | Cambiar / ocultar subtítulos |
 | `A` | Cambiar pista de audio |

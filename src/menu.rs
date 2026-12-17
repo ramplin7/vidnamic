@@ -11,6 +11,8 @@ use crate::win::wide;
 pub enum Choice {
     Settings,
     Open,
+    PrevVideo,
+    NextVideo,
     Preset(&'static str),
     Accent(&'static str),
     Speed(f64),
@@ -53,6 +55,8 @@ pub struct Current<'a> {
     pub speed: f64,
     pub show_remaining: bool,
     pub smooth: bool,
+    pub has_prev: bool,
+    pub has_next: bool,
 }
 
 /// Muestra el menú en la posición del ratón y devuelve la opción elegida.
@@ -73,6 +77,12 @@ pub fn show(owner: HWND, cur: &Current) -> Option<Choice> {
         };
 
         add(root, 1, "Abrir vídeo…\tCtrl+O", false);
+        let nav = |m: HMENU, id: usize, text: &str, on: bool| {
+            let w = wide(text);
+            AppendMenuW(m, MF_STRING | if on { MF_ENABLED } else { MF_GRAYED }, id, w.as_ptr());
+        };
+        nav(root, 3, "Vídeo anterior de la carpeta\tRe Pág", cur.has_prev);
+        nav(root, 4, "Vídeo siguiente de la carpeta\tAv Pág", cur.has_next);
         add(root, 2, "Ajustes…\tCtrl+,", false);
         sep(root);
 
@@ -118,6 +128,8 @@ pub fn show(owner: HWND, cur: &Current) -> Option<Choice> {
         Some(match id {
             1 => Choice::Open,
             2 => Choice::Settings,
+            3 => Choice::PrevVideo,
+            4 => Choice::NextVideo,
             100..=199 => Choice::Preset(PRESETS.get(id - 100)?),
             200..=299 => Choice::Accent(ACCENTS.get(id - 200)?.1),
             300..=399 => Choice::Speed(*SPEEDS.get(id - 300)?),

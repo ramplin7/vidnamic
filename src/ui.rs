@@ -149,6 +149,9 @@ pub struct PlayerState {
     pub muted: bool,
     pub fullscreen: bool,
     pub subtitles_on: bool,
+    /// Hay un vídeo anterior / siguiente en la carpeta.
+    pub has_prev: bool,
+    pub has_next: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,6 +159,8 @@ pub enum Hit {
     Play,
     FrameBack,
     FrameForward,
+    PrevVideo,
+    NextVideo,
     Seek,
     Mute,
     Volume,
@@ -201,6 +206,8 @@ pub struct Layout {
     panel: R,
     seek: R,
     play: R,
+    prev: R,
+    next: R,
     frame_back: R,
     frame_fwd: R,
     time_x: f32,
@@ -249,13 +256,16 @@ pub fn layout(theme: &Theme, width: u32, scale: f32) -> Layout {
     let seek = R { x: panel.x + pad, y: panel.y + seek_y * s - 9.0 * s, w: panel.w - 2.0 * pad, h: 18.0 * s };
     let row_cy = panel.y + row_y * s;
     let b = |x: f32| R { x, y: row_cy - btn / 2.0, w: btn, h: btn };
-    let play = b(panel.x + pad - 8.0 * s);
     let small = R { w: btn * 0.82, h: btn * 0.82, y: row_cy - btn * 0.41, x: 0.0 };
+    // Vídeo anterior · play · vídeo siguiente.
+    let prev = R { x: panel.x + pad - 8.0 * s, ..small };
+    let play = b(prev.x + prev.w + 2.0 * s);
+    let next = R { x: play.x + play.w + 2.0 * s, ..small };
     let (frame_back, frame_fwd) = if theme.frame_buttons {
-        let fb = R { x: play.x + play.w + 2.0 * s, ..small };
+        let fb = R { x: next.x + next.w + 6.0 * s, ..small };
         (fb, R { x: fb.x + fb.w, ..small })
     } else {
-        (R { x: play.x + play.w, w: 0.0, ..small }, R { x: play.x + play.w, w: 0.0, ..small })
+        (R { x: next.x + next.w, w: 0.0, ..small }, R { x: next.x + next.w, w: 0.0, ..small })
     };
     let gap = 4.0 * s;
     let fullscreen = b(panel.x + panel.w - pad + 8.0 * s - btn);
@@ -271,6 +281,8 @@ pub fn layout(theme: &Theme, width: u32, scale: f32) -> Layout {
         panel,
         seek,
         play,
+        prev,
+        next,
         frame_back,
         frame_fwd,
         time_x: frame_fwd.x + frame_fwd.w + 10.0 * s,
@@ -300,6 +312,8 @@ pub fn hit_test(l: &Layout, x: f32, y: f32) -> Option<Hit> {
     let items = [
         (l.seek, Hit::Seek),
         (l.play, Hit::Play),
+        (l.prev, Hit::PrevVideo),
+        (l.next, Hit::NextVideo),
         (l.frame_back, Hit::FrameBack),
         (l.frame_fwd, Hit::FrameForward),
         (l.mute, Hit::Mute),
@@ -349,6 +363,7 @@ pub struct Snapshot {
     muted: bool,
     fullscreen: bool,
     subtitles_on: bool,
+    nav: (bool, bool),
     pointer: Pointer,
     width: u32,
     thumb: u64,
@@ -375,6 +390,7 @@ pub fn snapshot(theme: &Theme, l: &Layout, st: &PlayerState, p: &Pointer, thumb:
         muted: st.muted,
         fullscreen: st.fullscreen,
         subtitles_on: st.subtitles_on,
+        nav: (st.has_prev, st.has_next),
         pointer: *p,
         width: l.width,
         thumb: thumb.map(|t| t.generation).unwrap_or(0),
@@ -564,6 +580,21 @@ pub fn render_content(
     } else {
         fill_rrect(pm, cx - icon * 0.75, cy - icon * 0.9, icon * 0.5, icon * 1.8, icon * 0.15, txt);
         fill_rrect(pm, cx + icon * 0.25, cy - icon * 0.9, icon * 0.5, icon * 1.8, icon * 0.15, txt);
+    }
+
+    // Vídeo anterior / siguiente de la carpeta: ⏮ ⏭ (apagados si no hay).
+    for (r, hit, dir, on) in [(l.prev, Hit::PrevVideo, -1.0f32, st.has_prev), (l.next, Hit::NextVideo, 1.0, st.has_next)] {
+        if on {
+            hover_bg(pm, r, hit);
+        }
+        let c = if on { txt } else { txt.with_alpha(0.3) };
+        let (cx, cy) = (r.cx(), r.cy());
+        let k = icon * 0.6;
+        for off in [-0.55f32, 0.45] {
+            let x0 = cx + dir * off * k;
+            polygon(pm, &[(x0 - dir * k * 0.5, cy - k * 0.8), (x0 - dir * k * 0.5, cy + k * 0.8), (x0 + dir * k * 0.5, cy)], c);
+        }
+        fill_rrect(pm, cx + dir * k * 0.98 - k * 0.12, cy - k * 0.8, k * 0.24, 1.6 * k, k * 0.08, c);
     }
 
     // Fotograma a fotograma.
@@ -788,6 +819,7 @@ mod tests {
                 paused: true,
                 volume: 80.0,
                 subtitles_on: true,
+                has_next: true,
                 ..Default::default()
             };
             let p = Pointer { hover: Some(Hit::Seek), x: Some(l.seek.x + l.seek.w * 0.62), dragging: None };

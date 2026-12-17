@@ -46,6 +46,8 @@ pub const ACT_FULLSCREEN: usize = 8;
 pub const ACT_VOLUME_STEP: usize = 9;
 pub const ACT_FRAME_BACK: usize = 10;
 pub const ACT_FRAME_FORWARD: usize = 11;
+pub const ACT_PREV_VIDEO: usize = 12;
+pub const ACT_NEXT_VIDEO: usize = 13;
 
 const WM_FONT_READY: u32 = WM_APP + 21;
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -684,6 +686,8 @@ impl Overlay {
                 self.state.paused = !self.state.paused;
                 self.post(ACT_TOGGLE_PAUSE, 0);
             }
+            Some(Hit::PrevVideo) if self.state.has_prev => self.post(ACT_PREV_VIDEO, 0),
+            Some(Hit::NextVideo) if self.state.has_next => self.post(ACT_NEXT_VIDEO, 0),
             Some(Hit::FrameBack) => self.post(ACT_FRAME_BACK, 0),
             Some(Hit::FrameForward) => self.post(ACT_FRAME_FORWARD, 0),
             Some(Hit::Seek) if self.state.duration > 0.0 => {

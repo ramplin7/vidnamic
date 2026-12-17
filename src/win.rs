@@ -46,6 +46,8 @@ const WM_UPDATE_NONE: u32 = WM_APP + 4;
 const UPDATE_CHECK_DELAY_MS: u64 = 3000;
 /// Carácter de Intro en WM_SYSCHAR (Alt+Intro).
 const VK_RETURN_CHAR: usize = 0x0D;
+/// lparam: Box<Siblings> con el vídeo anterior y siguiente de la carpeta.
+const WM_SIBLINGS: u32 = WM_APP + 6;
 /// wparam: cuántos formatos abre ya Vidnamic tras intentar ponerse predeterminado.
 const WM_DEFAULTS_DONE: u32 = WM_APP + 5;
 const COPYDATA_OPEN: usize = 0x5644_4E01; // "VDN" + 1
@@ -78,6 +80,63 @@ thread_local! {
     static MUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static EOF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FULLSCREEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Archivo abierto y sus vecinos en la carpeta.
+    static CURRENT: RefCell<Option<String>> = const { RefCell::new(None) };
+    static NEIGHBOURS: RefCell<(Option<PathBuf>, Option<PathBuf>)> = const { RefCell::new((None, None)) };
+}
+
+struct Siblings {
+    path: String,
+    prev: Option<PathBuf>,
+    next: Option<PathBuf>,
+}
+
+/// Busca en segundo plano los vídeos vecinos (la carpeta puede estar en red).
+fn find_siblings(hwnd: HWND, path: Option<String>) {
+    CURRENT.with(|c| *c.borrow_mut() = path.clone());
+    NEIGHBOURS.with(|n| *n.borrow_mut() = (None, None));
+    overlay::update_state(|s| {
+        s.has_prev = false;
+        s.has_next = false;
+    });
+    let Some(path) = path.filter(|p| !p.contains("://")) else { return };
+    let target = hwnd as isize;
+    std::thread::spawn(move || {
+        let (prev, next) = crate::folder::siblings(std::path::Path::new(&path));
+        let ptr = Box::into_raw(Box::new(Siblings { path, prev, next })) as LPARAM;
+        if unsafe { PostMessageW(target as HWND, WM_SIBLINGS, 0, ptr) } == 0 {
+            drop(unsafe { Box::from_raw(ptr as *mut Siblings) });
+        }
+    });
+}
+
+fn siblings_found(s: Siblings) {
+    if CURRENT.with(|c| c.borrow().as_deref() != Some(s.path.as_str())) {
+        return; // ya se ha abierto otro vídeo
+    }
+    let (p, n) = (s.prev.is_some(), s.next.is_some());
+    NEIGHBOURS.with(|x| *x.borrow_mut() = (s.prev, s.next));
+    overlay::update_state(|st| {
+        st.has_prev = p;
+        st.has_next = n;
+    });
+}
+
+/// Abre el vídeo anterior (-1) o siguiente (+1) de la carpeta.
+fn open_neighbour(dir: i32) {
+    let target = NEIGHBOURS.with(|n| {
+        let n = n.borrow();
+        if dir < 0 { n.0.clone() } else { n.1.clone() }
+    });
+    match target {
+        Some(p) => {
+            let name = p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            open_path(&p.into_os_string());
+            osd(&name);
+        }
+        None if dir < 0 => osd("Es el primer vídeo de la carpeta"),
+        None => osd("Es el último vídeo de la carpeta"),
+    }
 }
 
 pub(crate) fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
@@ -422,7 +481,8 @@ fn handle_mpv_events(hwnd: HWND) {
             Event::PropertyString(name, value) if name == "path" => {
                 overlay::reset_preview();
                 let thumbs = overlay::theme().is_some_and(|t| t.thumbnails);
-                crate::preview::set_path(value, thumbs);
+                crate::preview::set_path(value.clone(), thumbs);
+                find_siblings(hwnd, value);
             }
             Event::ClientMessage(args) => match args.first().map(String::as_str) {
                 Some("vidnamic-open") => open_dialog(hwnd),
@@ -702,6 +762,8 @@ fn run_action(hwnd: HWND, a: Action) {
         NextSubtitle => with_mpv(|m| m.command_async(&["cycle", "sub"])),
         ToggleSubtitles => with_mpv(|m| m.command_async(&["cycle", "sub-visibility"])),
         NextAudio => with_mpv(|m| m.command_async(&["cycle", "audio"])),
+        PrevVideo => open_neighbour(-1),
+        NextVideo => open_neighbour(1),
         Screenshot => with_mpv(|m| {
             m.command_async(&["screenshot"]);
             m.command(&["show-text", "Captura guardada en Imágenes › Vidnamic", "1500"]);
@@ -752,10 +814,14 @@ fn show_menu(hwnd: HWND) {
         speed: SPEED.with(|s| s.get()),
         show_remaining: theme.show_remaining,
         smooth: theme.smoothness == "alta",
+        has_prev: NEIGHBOURS.with(|n| n.borrow().0.is_some()),
+        has_next: NEIGHBOURS.with(|n| n.borrow().1.is_some()),
     };
     let Some(choice) = menu::show(hwnd, &cur) else { return };
     match choice {
         Choice::Open => open_dialog(hwnd),
+        Choice::PrevVideo => open_neighbour(-1),
+        Choice::NextVideo => open_neighbour(1),
         Choice::Settings => open_settings(hwnd),
         Choice::Preset(p) => apply_theme(theme.with_preset(p), true),
         Choice::Accent(hex) => {
@@ -816,6 +882,8 @@ fn overlay_action(hwnd: HWND, action: usize, value: isize) {
         ACT_TOGGLE_PAUSE => with_mpv(|m| m.command(&["cycle", "pause"])),
         ACT_SEEK_FAST => request_seek(secs(value), false),
         ACT_SEEK_EXACT => request_seek(secs(value), true),
+        ACT_PREV_VIDEO => open_neighbour(-1),
+        ACT_NEXT_VIDEO => open_neighbour(1),
         ACT_FRAME_BACK => with_mpv(|m| m.command(&["frame-back-step"])),
         ACT_FRAME_FORWARD => with_mpv(|m| m.command(&["frame-step"])),
         ACT_VOLUME => with_mpv(|m| {
@@ -977,6 +1045,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if auto && toast::current_state().is_none() {
                 check_updates(hwnd, false, 0);
             }
+            0
+        }
+        WM_SIBLINGS => {
+            siblings_found(*Box::from_raw(lparam as *mut Siblings));
             0
         }
         WM_DEFAULTS_DONE => {
